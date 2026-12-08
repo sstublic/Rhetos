@@ -68,6 +68,9 @@
     `repository.X.Query().Where(repository.X.GetRowPermissionsReadExpression(repository.X.Query(), repository, executionContext))`.
   * Optional diagnostics: assign the `QueryableHelper.Telemetry` callback to record source record count,
     expression shape and per-execution overhead for each optimized query execution.
+* On Microsoft SQL Server, the entity logging trigger (`Logging` concept) collects the log records in a table variable
+  instead of a temporary table, so a write no longer creates a temporary table in tempdb (a temporary table created
+  inside a transaction is not reused after a rollback). All logging triggers are recreated on the first deployment.
 
 ### Internal improvements
 

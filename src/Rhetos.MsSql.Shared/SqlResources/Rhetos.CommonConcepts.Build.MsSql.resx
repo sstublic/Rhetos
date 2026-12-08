@@ -142,7 +142,7 @@ BEGIN
 SET NOCOUNT ON
 IF NOT EXISTS (SELECT TOP 1 1 FROM inserted UNION ALL SELECT TOP 1 1 FROM deleted) RETURN
 
-CREATE TABLE #log
+DECLARE @log TABLE
 (
     ID uniqueidentifier NOT NULL,
     Action nvarchar(256),
@@ -152,7 +152,7 @@ CREATE TABLE #log
 );
 
 INSERT INTO
-    #log
+    @log
     (
         ID,
         Action,
@@ -182,10 +182,9 @@ FROM
 
 INSERT INTO Common.Log (ID, Action, TableName, ItemId, Description)
 SELECT ID, Action, TableName, ItemId, Description
-FROM #log;
+FROM @log;
 
 {11}
-DROP TABLE #log;
 END</value>
   </data>
   <data name="EntityLoggingDefinition_Remove" xml:space="preserve">
@@ -516,7 +515,7 @@ SELECT
     ItemId = {0},
     Relation = {4}
 FROM
-    #log
+    @log
 WHERE
     {0} IS NOT NULL;
 
@@ -529,7 +528,7 @@ SELECT
     ItemId = {1},
     Relation = {4}
 FROM
-    #log
+    @log
 WHERE
     {1} IS NOT NULL
     AND ({1} &lt;&gt; {0} OR {0} IS NULL);

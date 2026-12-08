@@ -278,5 +278,201 @@ namespace CommonConcepts.Test
                 Assert.IsTrue(new Regex(@"^t=""2001-02-03T04:05:06(.0+)?""$").IsMatch(description[10]));// optional milliseconds
             }
         }
+
+        [TestMethod]
+        public void RelatedItemsOnInsertUpdateDelete()
+        {
+            using (var scope = TestScope.Create())
+            {
+                var repository = scope.Resolve<Common.DomRepository>();
+
+                var s1 = new TestLogging.Simple { ID = Guid.NewGuid() };
+                var s2 = new TestLogging.Simple { ID = Guid.NewGuid() };
+                repository.TestLogging.Simple.Insert(new[] { s1, s2 });
+
+                // r is a Detail reference, r2 has an explicit RelatedItem, r3 is not a related item.
+                var complex = new TestLogging.Complex { ID = Guid.NewGuid(), rID = s1.ID, r2ID = s1.ID, r3ID = s1.ID };
+                repository.TestLogging.Complex.Insert(new[] { complex });
+                complex.rID = s2.ID;
+                complex.r3ID = s2.ID;
+                repository.TestLogging.Complex.Update(new[] { complex });
+                repository.TestLogging.Complex.Delete(new[] { complex });
+
+                var itemNames = new Dictionary<Guid, string> { { s1.ID, "s1" }, { s2.ID, "s2" }, { complex.ID, "c" } };
+
+                var expected = new[]
+                {
+                    "Insert testlogging.simple s1",
+                    "Insert testlogging.simple s2",
+                    "Insert testlogging.complex c",
+                    "Insert testlogging.complex c -> Detail testlogging.simple s1",
+                    "Insert testlogging.complex c -> SomeReference testlogging.simple s1",
+                    "Update testlogging.complex c",
+                    "Update testlogging.complex c -> Detail testlogging.simple s1",
+                    "Update testlogging.complex c -> Detail testlogging.simple s2",
+                    "Update testlogging.complex c -> SomeReference testlogging.simple s1",
+                    "Delete testlogging.complex c",
+                    "Delete testlogging.complex c -> Detail testlogging.simple s2",
+                    "Delete testlogging.complex c -> SomeReference testlogging.simple s1",
+                };
+
+                Assert.AreEqual(TestUtility.DumpSorted(expected), ReportLogsWithRelatedItems(repository, itemNames));
+            }
+        }
+
+        [TestMethod]
+        public void RelatedItemFromExtension()
+        {
+            using (var scope = TestScope.Create())
+            {
+                var repository = scope.Resolve<Common.DomRepository>();
+
+                var baseItem = new TestLogging.Base { ID = Guid.NewGuid(), Name = "b" };
+                repository.TestLogging.Base.Insert(new[] { baseItem });
+
+                var extension = new TestLogging.Extension { ID = baseItem.ID, Name = "e1" };
+                repository.TestLogging.Extension.Insert(new[] { extension });
+                extension.Name = "e2";
+                repository.TestLogging.Extension.Update(new[] { extension });
+                repository.TestLogging.Extension.Delete(new[] { extension });
+
+                var itemNames = new Dictionary<Guid, string> { { baseItem.ID, "b" } };
+
+                var expected = new[]
+                {
+                    "Insert testlogging.base b",
+                    "Insert testlogging.extension b",
+                    "Insert testlogging.extension b -> Extension testlogging.base b",
+                    "Update testlogging.extension b",
+                    "Update testlogging.extension b -> Extension testlogging.base b",
+                    "Delete testlogging.extension b",
+                    "Delete testlogging.extension b -> Extension testlogging.base b",
+                };
+
+                Assert.AreEqual(TestUtility.DumpSorted(expected), ReportLogsWithRelatedItems(repository, itemNames));
+            }
+        }
+
+        [TestMethod]
+        public void MultiRowStatements()
+        {
+            using (var scope = TestScope.Create())
+            {
+                var repository = scope.Resolve<Common.DomRepository>();
+                var sqlUtility = scope.Resolve<ISqlUtility>();
+
+                var s1 = new TestLogging.Simple { ID = Guid.NewGuid() };
+                var s2 = new TestLogging.Simple { ID = Guid.NewGuid() };
+                repository.TestLogging.Simple.Insert(new[] { s1, s2 });
+
+                var c1 = Guid.NewGuid();
+                var c2 = Guid.NewGuid();
+                var c3 = Guid.NewGuid();
+                string Quote(Guid id) => sqlUtility.QuoteGuid(id);
+
+                // Each statement changes several rows, so the logging trigger fires once for all of them.
+                scope.Resolve<ISqlExecuter>().ExecuteSql(new[]
+                    {
+                        $"INSERT INTO TestLogging.Complex (ID, ls, rID, r2ID) VALUES ({Quote(c1)}, 'a', {Quote(s1.ID)}, {Quote(s1.ID)}), ({Quote(c2)}, 'b', {Quote(s1.ID)}, NULL), ({Quote(c3)}, 'c', {Quote(s1.ID)}, {Quote(s2.ID)})",
+                        $"UPDATE TestLogging.Complex SET rID = CASE WHEN ID = {Quote(c1)} THEN {Quote(s2.ID)} WHEN ID = {Quote(c3)} THEN NULL ELSE rID END, ls = CASE WHEN ID = {Quote(c2)} THEN 'bb' ELSE ls END WHERE ID IN ({Quote(c1)}, {Quote(c2)}, {Quote(c3)})",
+                        $"DELETE FROM TestLogging.Complex WHERE ID IN ({Quote(c1)}, {Quote(c2)}, {Quote(c3)})",
+                    });
+
+                var itemNames = new Dictionary<Guid, string> { { s1.ID, "s1" }, { s2.ID, "s2" }, { c1, "c1" }, { c2, "c2" }, { c3, "c3" } };
+
+                var expected = new[]
+                {
+                    "Insert testlogging.simple s1",
+                    "Insert testlogging.simple s2",
+                    "Insert testlogging.complex c1",
+                    "Insert testlogging.complex c1 -> Detail testlogging.simple s1",
+                    "Insert testlogging.complex c1 -> SomeReference testlogging.simple s1",
+                    "Insert testlogging.complex c2",
+                    "Insert testlogging.complex c2 -> Detail testlogging.simple s1",
+                    "Insert testlogging.complex c3",
+                    "Insert testlogging.complex c3 -> Detail testlogging.simple s1",
+                    "Insert testlogging.complex c3 -> SomeReference testlogging.simple s2",
+                    "Update testlogging.complex c1",
+                    "Update testlogging.complex c1 -> Detail testlogging.simple s1",
+                    "Update testlogging.complex c1 -> Detail testlogging.simple s2",
+                    "Update testlogging.complex c1 -> SomeReference testlogging.simple s1",
+                    "Update testlogging.complex c2",
+                    "Update testlogging.complex c2 -> Detail testlogging.simple s1",
+                    "Update testlogging.complex c3",
+                    "Update testlogging.complex c3 -> Detail testlogging.simple s1",
+                    "Update testlogging.complex c3 -> SomeReference testlogging.simple s2",
+                    "Delete testlogging.complex c1",
+                    "Delete testlogging.complex c1 -> Detail testlogging.simple s2",
+                    "Delete testlogging.complex c1 -> SomeReference testlogging.simple s1",
+                    "Delete testlogging.complex c2",
+                    "Delete testlogging.complex c2 -> Detail testlogging.simple s1",
+                    "Delete testlogging.complex c3",
+                    "Delete testlogging.complex c3 -> SomeReference testlogging.simple s2",
+                };
+
+                Assert.AreEqual(TestUtility.DumpSorted(expected), ReportLogsWithRelatedItems(repository, itemNames));
+            }
+        }
+
+        [TestMethod]
+        public void UpdateWithoutChanges()
+        {
+            using (var scope = TestScope.Create())
+            {
+                var repository = scope.Resolve<Common.DomRepository>();
+
+                var simple = new TestLogging.Simple { ID = Guid.NewGuid(), Count = 1, Name = "abc", Created = new DateTime(2001, 2, 3) };
+                repository.TestLogging.Simple.Insert(new[] { simple });
+
+                scope.Resolve<ISqlExecuter>().ExecuteSql(new[]
+                    {
+                        "UPDATE TestLogging.Simple SET Name = Name WHERE ID = " + scope.Resolve<ISqlUtility>().QuoteGuid(simple.ID),
+                    });
+
+                var update = repository.Common.Log.Query().Where(log => log.ItemId == simple.ID && log.Action == "Update").Single();
+                Assert.AreEqual("<PREVIOUS />", update.Description);
+            }
+        }
+
+        [TestMethod]
+        public void TriggerUsesTableVariable()
+        {
+            using (var scope = TestScope.Create())
+            {
+                TestUtility.CheckDatabaseAvailability(scope, "MsSql");
+
+                var triggerDefinitions = new Dictionary<string, string>();
+                scope.Resolve<ISqlExecuter>().ExecuteReader(
+                    "SELECT t.name, m.definition FROM sys.triggers t JOIN sys.sql_modules m ON m.object_id = t.object_id"
+                        + " WHERE t.object_id IN (OBJECT_ID('TestLogging.trg_Simple_Logging'), OBJECT_ID('TestLogging.trg_Complex_Logging'))",
+                    reader => triggerDefinitions.Add(reader.GetString(0), reader.GetString(1)));
+
+                Assert.AreEqual("trg_Complex_Logging, trg_Simple_Logging", TestUtility.DumpSorted(triggerDefinitions.Keys));
+                foreach (var definition in triggerDefinitions.Values)
+                {
+                    TestUtility.AssertContains(definition, "DECLARE @log TABLE");
+                    TestUtility.AssertNotContains(definition, "#log");
+                }
+            }
+        }
+
+        private static string ReportLogsWithRelatedItems(Common.DomRepository repository, Dictionary<Guid, string> itemNames)
+        {
+            var itemIds = itemNames.Keys.Select(id => (Guid?)id).ToArray();
+            var logs = repository.Common.Log.Query()
+                .Where(log => itemIds.Contains(log.ItemId))
+                .ToList();
+
+            var logIds = logs.Select(log => (Guid?)log.ID).ToArray();
+            var relatedItems = repository.Common.LogRelatedItem.Query()
+                .Where(item => logIds.Contains(item.LogID))
+                .ToList();
+
+            // Table names are compared in lowercase because PostgreSQL generates lowercase identifiers.
+            var logReports = logs.ToDictionary(log => log.ID, log => log.Action + " " + log.TableName.ToLowerInvariant() + " " + itemNames[log.ItemId.Value]);
+            var relatedItemReports = relatedItems.Select(item => logReports[item.LogID.Value] + " -> " + item.Relation + " " + item.TableName.ToLowerInvariant() + " " + itemNames[item.ItemId.Value]);
+
+            return TestUtility.DumpSorted(logReports.Values.Concat(relatedItemReports));
+        }
     }
 }
