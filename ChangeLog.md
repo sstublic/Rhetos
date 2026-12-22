@@ -133,6 +133,10 @@ Changes in Rhetos libraries API:
   * Instead of `SqlUtility.NationalLanguage`, use DatabaseSettings.DatabaseNationalLanguage from dependency injection.
   * For other removed static members, use `ISqlUtility` from dependency injection or `_executionContext.SqlUtility` where the **execution context** is available. Moved members: ProviderName, Identifier, QuoteText, QuoteIdentifier, GetSchemaName, GetShortName, GetFullName, ReadGuid, ReadInt, StringToGuid, QuoteGuid, GuidToString, QuoteDateTime, DateTimeToString, QuoteBool, BoolToString, SqlConnectionInfo, GetDatabaseTime. The Initialize method is no longer used.
   * `SqlUtility.EmptyNullString` renamed to `ISqlUtility.ReadEmptyNullString`.
+  * The generated code reads the new property `ExecutionContext.SqlUtility`, for example in the `Save` method,
+    in `Filter(query, ids)` with 200 or more IDs, and in the `Common.SetLock` action.
+    A class derived from `Common.ExecutionContext` that uses the protected default constructor, for example in unit tests,
+    still compiles, but it must set the new member `_sqlUtility`. Otherwise these methods throw a `NullReferenceException`.
 * In **SaveMethod**, collections `inserted`, `updated` and `deleted` now contain the *simple* class items instead of the queryable *navigation* class with lazy loading references.
   * If the references are required in custom code, you can query the data with `this.Query(insertedNew)`, `this.Query(updatedNew)` and `this.Query(deletedIds)`.
   * The **ChangesOnChangedItems** code snippet parameter `changedItems` is now the collection of *simple* class instead of the queryable *navigation* class.
@@ -290,6 +294,9 @@ custom DSL code generators and tests related to **ComputedFrom** concept:
 
 * Instead of `EntityComputedFromCodeGenerator.OverrideDefaultFiltersTag`, code generator uses separate tags for load and save filters.
 * Some system log entries that previously contained text `InsertOrUpdateOrDelete` now have different formatting. This might affect unit tests.
+* The generated `RecomputeFrom` and `DiffFrom` methods read `ExecutionContext.LogProvider`. In a class derived from `Common.ExecutionContext`
+  that uses the protected default constructor, for example in unit tests, `LogProvider` is not set, and these methods throw a `NullReferenceException`.
+  To set it, call the public constructor from the derived class, because the property has a private setter.
 
 ## 5.3.0 (2022-09-21)
 
