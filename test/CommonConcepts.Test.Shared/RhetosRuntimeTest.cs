@@ -80,6 +80,8 @@ Activator = EntityFrameworkContext (ReflectionActivator), Services = [Common.Ent
 #if RHETOS_MSSQL
 + @"
 Activator = MsSqlCommandBatch (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.IPersistenceStorageCommandBatch], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = None, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
+Activator = MsSqlIdListTable (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.MsSqlIdListTable], Lifetime = Autofac.Core.Lifetime.MatchingScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
+Activator = MsSqlOrmUtility (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.IOrmUtility], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
 "
 #endif
             ;

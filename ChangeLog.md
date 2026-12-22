@@ -16,8 +16,8 @@
     but the generated SQL text and query plans are different: update any tests that assert the generated SQL text,
     and expect query-plan cache invalidation on the first deployment.
   * EF Core 10 also simplifies the generated SQL parameter names (for example, `@__p_0` becomes `@p1`).
-  * The database compatibility level 130 (SQL Server 2016) or higher is required: Rhetos sends a list of 200 or more IDs
-    in a filter as a JSON parameter with OPENJSON (see the `Common.FilterId` note in Internal improvements).
+  * The database compatibility level 130 (SQL Server 2016) or higher is required: Rhetos inserts a list of 200 or more IDs
+    in a filter into a temporary table with OPENJSON (see the `Common.FilterId` note in Internal improvements).
 * **Rhetos.MsSqlEf6** (EF 6 provider): updated EntityFramework to **6.5.2**, the first version that supports
   applications compiled with C# 14 on .NET 10 (the C# 14 "first-class spans" feature changes `.Contains()` overload
   resolution on arrays, which broke LINQ query translation on earlier EF 6 versions).
@@ -25,6 +25,9 @@
     C# 14 span-based `array.Contains()` pattern, so those queries remain parameterized (with SQL query plan reuse)
     when the application is compiled with C# 14.
 * Updated **Autofac** from 8.4.0 to 9.3.1.
+* The generated `Common.ExecutionContext` constructor has a new parameter `ormUtility` (`Lazy<IOrmUtility>`, after `sqlExecuter`).
+  Code that calls the constructor directly, for example a unit-test helper, does not compile until the argument is added.
+  Components resolved by Autofac are not affected.
 
 ### Performance improvements
 
@@ -76,12 +79,28 @@
 
 * **Rhetos.MsSql** and **Rhetos.PostgreSql** (EF Core providers): filtering by a list of 200 or more IDs
   (for example, the generated repository `Filter` method and `ChangesOnReferenced` computations) no longer inserts
-  the IDs into the `Common.FilterId` table. Lists of 200 or more IDs in the repository ID filters (`Filter(query, ids)`,
-  `Query(ids)`, `Load(ids)`) and in the generic `In` and `NotIn` filters on ID and reference properties are sent as
-  one collection parameter: on SQL Server a JSON parameter with OPENJSON; on PostgreSQL an array parameter,
-  as before. Smaller lists and other element types keep EF Core's default parameter translation.
+  the IDs into the `Common.FilterId` table. For the repository ID filters (`Filter(query, ids)`, `Query(ids)`, `Load(ids)`)
+  and the generic `In` and `NotIn` filters on ID and reference properties, PostgreSQL receives such a list as one array
+  parameter, as before. SQL Server receives it as rows: one command inserts the distinct IDs from a JSON parameter into
+  the temporary table `#RhetosIdList (Handle, Value)` of the current database connection, and the query filters by
+  a subquery on that table, so SQL Server can look up each ID by the table's key, instead of reading a JSON list
+  that is always planned with a fixed row estimate.
+  The table is created by the first such list on a connection, and SQL Server removes it when the connection is closed
+  or reused from the connection pool; the rows are not removed earlier. A list that contains null is sent as one JSON
+  parameter with OPENJSON, so that EF Core applies the configured null semantics to it.
+  Smaller lists and other element types keep EF Core's default parameter translation.
   The EF 6 provider (**Rhetos.MsSqlEf6**) is unchanged.
   New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
+  New property `ExecutionContext.OrmUtility`; the generated `Filter(query, ids)` and `Load(ids)` methods call
+  `IOrmUtility.WhereContains`. The static `EFExpression.WhereContains` on EF Core still sends one collection parameter.
+  On SQL Server, the list of 200 or more IDs is copied to the table when the filter is applied to the query,
+  not read when the query is executed: if application code changes the list after applying the filter, the query
+  does not see the change (in the generic `In` and `NotIn` filters and in `IOrmUtility.WhereContains`, a smaller list,
+  or a list that contains null, is still read when the query is executed). Rhetos does not change a list after applying it.
+  On SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance:
+  an `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component registered as a single instance)
+  fails on its first list of 200 or more IDs with Autofac's error that no scope matches the unit-of-work scope tag,
+  because the temporary table belongs to the unit-of-work scope.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
   System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,

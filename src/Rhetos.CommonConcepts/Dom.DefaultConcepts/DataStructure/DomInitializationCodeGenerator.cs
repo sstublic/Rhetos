@@ -178,6 +178,9 @@ namespace Common
         protected Lazy<Rhetos.Utilities.ISqlExecuter> _sqlExecuter;
         public Rhetos.Utilities.ISqlExecuter SqlExecuter {{ get {{ return _sqlExecuter.Value; }} }}
 
+        protected Lazy<Rhetos.Dom.DefaultConcepts.IOrmUtility> _ormUtility;
+        public Rhetos.Dom.DefaultConcepts.IOrmUtility OrmUtility {{ get {{ return _ormUtility.Value; }} }}
+
         protected Lazy<Rhetos.Security.IAuthorizationManager> _authorizationManager;
         public Rhetos.Security.IAuthorizationManager AuthorizationManager {{ get {{ return _authorizationManager.Value; }} }}
 
@@ -218,6 +221,7 @@ namespace Common
             Lazy<Rhetos.Utilities.IUserInfo> userInfo,
             Lazy<Rhetos.Utilities.ISqlUtility> sqlUtility,
             Lazy<Rhetos.Utilities.ISqlExecuter> sqlExecuter,
+            Lazy<Rhetos.Dom.DefaultConcepts.IOrmUtility> ormUtility,
             Lazy<Rhetos.Security.IAuthorizationManager> authorizationManager,
             Lazy<Rhetos.Dom.DefaultConcepts.GenericRepositories> genericRepositories,
             Lazy<Common.DomRepository> repository,
@@ -229,6 +233,7 @@ namespace Common
             _userInfo = userInfo;
             _sqlUtility = sqlUtility;
             _sqlExecuter = sqlExecuter;
+            _ormUtility = ormUtility;
             _authorizationManager = authorizationManager;
             _genericRepositories = genericRepositories;
             _repository = repository;
@@ -370,7 +375,7 @@ namespace Common
                     itemBuffer = new List<TEntity>();  
                 }}
                 else
-                    itemBuffer = Query().WhereContains(idBuffer.ToList(), item => item.ID).GenericToSimple<TEntity>().ToList();
+                    itemBuffer = _executionContext.OrmUtility.WhereContains(Query(), idBuffer.ToList(), item => item.ID).GenericToSimple<TEntity>().ToList();
                 result.AddRange(itemBuffer);
             }}
             return result.ToArray();
@@ -435,7 +440,7 @@ namespace Common
                 var idsQuery = _domRepository.Common.FilterId.CreateQueryableFilterIds(ids);
 
                 if (idsQuery is IList<Guid>)
-                    return query.WhereContains(idsQuery.ToList(), item => item.ID);
+                    return _executionContext.OrmUtility.WhereContains(query, idsQuery.ToList(), item => item.ID);
                 else
                     return query.Where(item => idsQuery.Contains(item.ID));
             }}

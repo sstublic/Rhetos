@@ -18,6 +18,9 @@
 */
 
 using Autofac;
+using Rhetos.Dom.DefaultConcepts;
+using Rhetos.EfCore;
+using Rhetos.Extensibility;
 using Rhetos.MsSql.SqlResources;
 using Rhetos.SqlResources;
 using System.ComponentModel.Composition;
@@ -26,6 +29,7 @@ using System.Data.Common;
 namespace Rhetos.MsSql
 {
     [Export(typeof(Module))]
+    [ExportMetadata(MefProvider.DependsOn, typeof(AutofacModuleConfigurationEfCore))] // Overrides the IOrmUtility registration from that class.
     public class AutofacModuleConfigurationMsSql : Module
     {
         protected override void Load(ContainerBuilder builder)
@@ -38,6 +42,14 @@ namespace Rhetos.MsSql
             if (stage.IsBuildTime)
             {
                 builder.RegisterType<MsSqlResourcesPlugin>().As<ISqlResourcesPlugin>().SingleInstance();
+            }
+
+            if (stage.IsRuntime)
+            {
+                // CommonConcepts:
+                builder.RegisterType<MsSqlOrmUtility>().As<IOrmUtility>().InstancePerLifetimeScope();
+                // One table per database connection: the connection is owned by the unit-of-work scope.
+                builder.RegisterType<MsSqlIdListTable>().InstancePerMatchingLifetimeScope(UnitOfWorkScope.ScopeName);
             }
 
             base.Load(builder);

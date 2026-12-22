@@ -39,7 +39,18 @@ namespace Rhetos.Dom.DefaultConcepts
         /// <remarks>
         /// The OPENJSON translation on SQL Server requires the database compatibility level 130 or higher.
         /// </remarks>
-        public static IQueryable<T> WhereContains<T>(this IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector)
+        public static IQueryable<T> WhereContains<T>(this IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) =>
+            WhereContains(query, ids, memberSelector, CreateCollectionParameterContains);
+
+        /// <summary>
+        /// Returns <c>query.Where(item => ids.Contains(memberSelector))</c>, where <paramref name="sendLargeIdList"/>
+        /// replaces the 'contains' operation if the list has 200 or more IDs.
+        /// </summary>
+        internal static IQueryable<T> WhereContains<T>(
+            IQueryable<T> query,
+            List<Guid> ids,
+            Expression<Func<T, Guid>> memberSelector,
+            Func<MethodCallExpression, Expression, ICollection, Expression, Expression> sendLargeIdList)
         {
             Expression<Func<List<Guid>>> idsLambda = () => ids;
             var idsContainsExpression = (Expression<Func<T, bool>>)Expression.Lambda(
@@ -48,7 +59,7 @@ namespace Rhetos.Dom.DefaultConcepts
                     ListOfGuidContainsMethod,
                     memberSelector.Body),
                 memberSelector.Parameters.Single());
-            return query.Where((Expression<Func<T, bool>>)OptimizeContains(query, idsContainsExpression));
+            return query.Where((Expression<Func<T, bool>>)OptimizeContains(query, idsContainsExpression, sendLargeIdList));
         }
 
         static readonly MethodInfo ListOfGuidContainsMethod = typeof(List<Guid>).GetMethod("Contains");
@@ -80,39 +91,62 @@ namespace Rhetos.Dom.DefaultConcepts
         }
 
         /// <summary>
-        /// On an EF Core query, returns the predicate where each list of 200 or more IDs (Guid or nullable Guid elements)
-        /// in a 'contains' operation is sent to the database as one collection parameter. Smaller lists, other element types,
+        /// On an EF Core query, returns the predicate where <paramref name="sendLargeIdList"/> replaces each 'contains' operation
+        /// on a list of 200 or more IDs (Guid or nullable Guid elements). Smaller lists, other element types,
         /// and queries that are not translated by EF Core keep the predicate unchanged.
         /// </summary>
-        internal static Expression OptimizeContains(IQueryable query, Expression predicate) =>
+        /// <param name="sendLargeIdList">
+        /// Receives the 'contains' operation, the list expression, the list, and the ID expression,
+        /// and returns the 'contains' operation that reads the list on the database side.
+        /// </param>
+        internal static Expression OptimizeContains(
+            IQueryable query,
+            Expression predicate,
+            Func<MethodCallExpression, Expression, ICollection, Expression, Expression> sendLargeIdList) =>
             // EF.Parameter throws if evaluated outside EF Core query translation, for example on a query of in-memory items.
             query.Provider is IAsyncQueryProvider
-                ? new LargeIdListToCollectionParameterVisitor().Visit(predicate)
+                ? new LargeIdListContainsVisitor(sendLargeIdList).Visit(predicate)
                 : predicate;
 
         // Measured on SQL Server: below this count, EF Core's default translation (one parameter per ID) is faster on warm queries.
-        // From this count, one collection parameter is faster, and avoids a separate SQL query plan for each padded list size.
+        // From this count, one collection parameter, or the temporary table in Rhetos.MsSql, is faster, and avoids a separate SQL query plan for each padded list size.
         private const int MinIdCountForCollectionParameter = 200;
 
-        private sealed class LargeIdListToCollectionParameterVisitor : ExpressionVisitor
+        private sealed class LargeIdListContainsVisitor(
+            Func<MethodCallExpression, Expression, ICollection, Expression, Expression> sendLargeIdList) : ExpressionVisitor
         {
             protected override Expression VisitMethodCall(MethodCallExpression node)
             {
                 var visited = (MethodCallExpression)base.VisitMethodCall(node);
                 return visited switch
                 {
-                    { Method.Name: nameof(Enumerable.Contains), Object: null, Arguments: [var ids, var id] } when IsLargeIdList(ids, id.Type)
-                        => visited.Update(null, [CreateCollectionParameter(ids), id]),
-                    { Method.Name: nameof(Enumerable.Contains), Object: { } ids, Arguments: [var id] } when IsLargeIdList(ids, id.Type)
-                        => visited.Update(CreateCollectionParameter(ids), visited.Arguments),
+                    { Method.Name: nameof(Enumerable.Contains), Object: null, Arguments: [var list, var id] } when EvaluateLargeIdList(list, id.Type) is { } ids
+                        => sendLargeIdList(visited, list, ids, id),
+                    { Method.Name: nameof(Enumerable.Contains), Object: { } list, Arguments: [var id] } when EvaluateLargeIdList(list, id.Type) is { } ids
+                        => sendLargeIdList(visited, list, ids, id),
                     _ => visited,
                 };
             }
         }
 
-        private static bool IsLargeIdList(Expression list, Type idType) =>
+        /// <summary>
+        /// Returns the list of 200 or more IDs from the list expression, or null if the list is smaller, has other element types,
+        /// or is not a captured variable.
+        /// </summary>
+        private static ICollection EvaluateLargeIdList(Expression list, Type idType) =>
             (idType == typeof(Guid) || idType == typeof(Guid?))
-            && EvaluateClosureValue(list) is ICollection { Count: >= MinIdCountForCollectionParameter };
+            && EvaluateClosureValue(list) is ICollection { Count: >= MinIdCountForCollectionParameter } ids
+                ? ids
+                : null;
+
+        /// <summary>
+        /// Returns the 'contains' operation where the list is sent to the database as one collection parameter
+        /// (SQL Server: a JSON parameter with OPENJSON, PostgreSQL: an array parameter).
+        /// </summary>
+        internal static Expression CreateCollectionParameterContains(MethodCallExpression contains, Expression list, ICollection ids, Expression id) =>
+            contains.Object == null
+                ? contains.Update(null, [CreateCollectionParameter(list), id])
+                : contains.Update(CreateCollectionParameter(list), [id]);
 
         /// <summary>
         /// Returns the value of a closure member, which is the expression of a list captured in a lambda expression
