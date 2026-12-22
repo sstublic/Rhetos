@@ -9,7 +9,7 @@
     `System.*` and `Microsoft.*` packages to the latest version (`10.0.0` or higher).
   * If the file exists, update `LangVersion` in the `Directory.Build.props` file from `12.0` to `14`.
 * **Rhetos.MsSql** (EF Core provider): updated from Entity Framework Core 8 to **EF Core 10** (10.0.12),
-  with Microsoft.Data.SqlClient 6.1.6. EF Core 10.0.12 includes the fix for an `InvalidCastException` in a
+  with Microsoft.Data.SqlClient 6.1.8. EF Core 10.0.12 includes the fix for an `InvalidCastException` in a
   `Contains` query on a list containing null, translated to a JSON parameter (EF Core 10.0.2 to 10.0.7).
   * EF Core 10 translates a parameterized collection in a LINQ `Contains` query to multiple scalar parameters,
     instead of a JSON-array parameter with OPENJSON (the EF Core 8 behavior). The query results are unchanged,
@@ -84,7 +84,7 @@
   New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
-  System.Security.Cryptography.Pkcs 10.0.5, System.Text.Encoding.CodePages 10.0.10,
+  System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,
   Npgsql.EntityFrameworkCore.PostgreSQL 10.0.1 (PostgreSQL provider), Microsoft.CodeAnalysis.CSharp 5.3.0,
   NuGet.ProjectModel 6.14.3 (resolves security advisory GHSA-g4vj-cjjj-v7hg), MSTest 4.1.
 * LINQPad integration updated for LINQPad 9 (.NET 10 runtime paths).
