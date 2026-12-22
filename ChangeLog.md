@@ -9,7 +9,7 @@
     `System.*` and `Microsoft.*` packages to the latest version (`10.0.0` or higher).
   * If the file exists, update `LangVersion` in the `Directory.Build.props` file from `12.0` to `14`.
 * **Rhetos.MsSql** (EF Core provider): updated from Entity Framework Core 8 to **EF Core 10** (10.0.12),
-  with Microsoft.Data.SqlClient 6.1.6. EF Core 10.0.12 includes the fix for an `InvalidCastException` in a
+  with Microsoft.Data.SqlClient 6.1.8. EF Core 10.0.12 includes the fix for an `InvalidCastException` in a
   `Contains` query on a list containing null, translated to a JSON parameter (EF Core 10.0.2 to 10.0.7).
   * EF Core 10 translates a parameterized collection in a LINQ `Contains` query to multiple scalar parameters,
     instead of a JSON-array parameter with OPENJSON (the EF Core 8 behavior). The query results are unchanged,
@@ -84,7 +84,7 @@
   New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
-  System.Security.Cryptography.Pkcs 10.0.5, System.Text.Encoding.CodePages 10.0.10,
+  System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,
   Npgsql.EntityFrameworkCore.PostgreSQL 10.0.1 (PostgreSQL provider), Microsoft.CodeAnalysis.CSharp 5.3.0,
   NuGet.ProjectModel 6.14.3 (resolves security advisory GHSA-g4vj-cjjj-v7hg), MSTest 4.1.
 * LINQPad integration updated for LINQPad 9 (.NET 10 runtime paths).
@@ -133,6 +133,10 @@ Changes in Rhetos libraries API:
   * Instead of `SqlUtility.NationalLanguage`, use DatabaseSettings.DatabaseNationalLanguage from dependency injection.
   * For other removed static members, use `ISqlUtility` from dependency injection or `_executionContext.SqlUtility` where the **execution context** is available. Moved members: ProviderName, Identifier, QuoteText, QuoteIdentifier, GetSchemaName, GetShortName, GetFullName, ReadGuid, ReadInt, StringToGuid, QuoteGuid, GuidToString, QuoteDateTime, DateTimeToString, QuoteBool, BoolToString, SqlConnectionInfo, GetDatabaseTime. The Initialize method is no longer used.
   * `SqlUtility.EmptyNullString` renamed to `ISqlUtility.ReadEmptyNullString`.
+  * The generated code reads the new property `ExecutionContext.SqlUtility`, for example in the `Save` method,
+    in `Filter(query, ids)` with 200 or more IDs, and in the `Common.SetLock` action.
+    A class derived from `Common.ExecutionContext` that uses the protected default constructor, for example in unit tests,
+    still compiles, but it must set the new member `_sqlUtility`. Otherwise these methods throw a `NullReferenceException`.
 * In **SaveMethod**, collections `inserted`, `updated` and `deleted` now contain the *simple* class items instead of the queryable *navigation* class with lazy loading references.
   * If the references are required in custom code, you can query the data with `this.Query(insertedNew)`, `this.Query(updatedNew)` and `this.Query(deletedIds)`.
   * The **ChangesOnChangedItems** code snippet parameter `changedItems` is now the collection of *simple* class instead of the queryable *navigation* class.
@@ -290,6 +294,9 @@ custom DSL code generators and tests related to **ComputedFrom** concept:
 
 * Instead of `EntityComputedFromCodeGenerator.OverrideDefaultFiltersTag`, code generator uses separate tags for load and save filters.
 * Some system log entries that previously contained text `InsertOrUpdateOrDelete` now have different formatting. This might affect unit tests.
+* The generated `RecomputeFrom` and `DiffFrom` methods read `ExecutionContext.LogProvider`. In a class derived from `Common.ExecutionContext`
+  that uses the protected default constructor, for example in unit tests, `LogProvider` is not set, and these methods throw a `NullReferenceException`.
+  To set it, call the public constructor from the derived class, because the property has a private setter.
 
 ## 5.3.0 (2022-09-21)
 
