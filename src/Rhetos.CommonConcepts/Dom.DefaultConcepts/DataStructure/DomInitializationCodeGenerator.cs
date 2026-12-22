@@ -255,7 +255,6 @@ namespace Common
             builder.RegisterInstance(Infrastructure.RegisteredInterfaceImplementations).ExternallyOwned();
             builder.RegisterInstance(Infrastructure.ApplyFiltersOnClientRead).ExternallyOwned();
             builder.RegisterType<PersistenceStorage>().As<IPersistenceStorage>();
-            builder.RegisterType<SqlCommandBatch>().As<IPersistenceStorageCommandBatch>();
             builder.RegisterType<PersistenceStorageObjectMappings>().As<IPersistenceStorageObjectMappings>().SingleInstance();
 
             builder.Register(context => context.Resolve<IConfiguration>().GetOptions<CommonConceptsRuntimeOptions>()).SingleInstance();
@@ -263,6 +262,9 @@ namespace Common
             builder.Register<IDataStructureReadParameters>(context => new Rhetos.Dom.DefaultConcepts.DataStructureReadParameters(Infrastructure.DataStructuresReadParameterTypes)).SingleInstance();
             
             {ModuleCodeGenerator.CommonAutofacConfigurationMembersTag}
+
+            // Autofac uses the first registration with PreserveExistingDefaults, so a database provider's default, registered above, has precedence.
+            builder.RegisterType<SqlCommandBatch>().As<IPersistenceStorageCommandBatch>().PreserveExistingDefaults();
 
             base.Load(builder);
         }}

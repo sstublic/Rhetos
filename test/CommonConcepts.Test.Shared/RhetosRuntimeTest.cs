@@ -76,7 +76,13 @@ Activator = MetadataWorkspaceFileProvider (ReflectionActivator), Services = [Rhe
 @"
 Activator = EfCoreOrmUtility (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.IOrmUtility], Lifetime = Autofac.Core.Lifetime.RootScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
 Activator = EntityFrameworkContext (ReflectionActivator), Services = [Common.EntityFrameworkContext, Microsoft.EntityFrameworkCore.DbContext], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
-";
+"
+#if RHETOS_MSSQL
++ @"
+Activator = MsSqlCommandBatch (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.IPersistenceStorageCommandBatch], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = None, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
+"
+#endif
+            ;
 
 #endif
 

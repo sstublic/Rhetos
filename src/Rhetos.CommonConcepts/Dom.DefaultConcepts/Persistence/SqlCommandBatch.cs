@@ -59,7 +59,7 @@ namespace Rhetos.Dom.DefaultConcepts
 
 			AppendSqlCommands(commandType, entityType, entities, commandParameters, commandTextBuilder);
 
-			using (var dbCommand = _persistenceTransaction.Connection.CreateCommand())
+			using (var dbCommand = CreateCommand())
 			{
 				dbCommand.Transaction = _persistenceTransaction.Transaction;
 				dbCommand.CommandTimeout = _databaseOptions.SqlCommandTimeout;
@@ -69,6 +69,11 @@ namespace Rhetos.Dom.DefaultConcepts
 				return dbCommand.ExecuteNonQuery();
 			}
 		}
+
+		/// <summary>
+		/// Creates the empty command for one batch. Only input parameters are added to it.
+		/// </summary>
+		protected virtual DbCommand CreateCommand() => _persistenceTransaction.Connection.CreateCommand();
 
         private void AppendSqlCommands(PersistenceStorageCommandType commandType, Type entityType, IReadOnlyCollection<IEntity> entities, List<DbParameter> commandParameters, StringBuilder commandTextBuilder)
         {

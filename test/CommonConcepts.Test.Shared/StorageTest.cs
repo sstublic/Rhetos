@@ -18,11 +18,16 @@
 */
 
 using Autofac;
+using Autofac.Core;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Rhetos;
 using Rhetos.Dom.DefaultConcepts;
+using Rhetos.Persistence;
 using Rhetos.TestCommon;
+using Rhetos.Utilities;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.Composition;
 using System.Data.Common;
 using System.Linq;
 using System.Text;
@@ -175,6 +180,137 @@ namespace CommonConcepts.Test
                     "There is no mapping", "TestStorage.DataStructureWithNoSaveMapping");
             }
         }
+
+        [TestMethod]
+        public void CommandBatchImplementationForDatabaseProvider()
+        {
+#if RHETOS_MSSQL
+            var expected = typeof(MsSqlCommandBatch);
+#else
+            var expected = typeof(SqlCommandBatch);
+#endif
+            using var scope = TestScope.Create();
+            Assert.AreEqual(expected, scope.Resolve<IPersistenceStorageCommandBatch>().GetType());
+        }
+
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void CommandBatchFromModuleReplacesDefault(bool moduleBeforeGeneratedCode)
+        {
+            var testAssembly = typeof(CustomCommandBatchModule).Assembly;
+            var hostBuilder = new RhetosHostBuilder();
+            if (moduleBeforeGeneratedCode)
+                hostBuilder.AddPluginAssemblies([testAssembly]).ConfigureRhetosAppDefaults();
+            else
+                hostBuilder.ConfigureRhetosAppDefaults().AddPluginAssemblies([testAssembly]);
+
+            using var host = hostBuilder.Build();
+            Assert.IsTrue(host.GetRootContainer().ComponentRegistry.TryGetRegistration(new TypedService(typeof(IPersistenceStorageCommandBatch)), out var registration));
+            Assert.AreEqual(typeof(CustomCommandBatch), registration.Activator.LimitType);
+        }
+
+        public class CustomCommandBatch : IPersistenceStorageCommandBatch
+        {
+            public int Execute(PersistenceStorageCommandType commandType, Type entityType, IReadOnlyCollection<IEntity> entities) => throw new NotImplementedException();
+        }
+
+        [Export(typeof(Module))]
+        public class CustomCommandBatchModule : Module
+        {
+            protected override void Load(ContainerBuilder builder)
+            {
+                builder.RegisterType<CustomCommandBatch>().As<IPersistenceStorageCommandBatch>();
+            }
+        }
+
+#if RHETOS_MSSQL
+        [TestMethod]
+        public void SaveCommandsSendParametersByPosition()
+        {
+            var commands = new List<DbCommand>();
+            using var scope = TestScope.Create(builder => builder.RegisterType<MonitoredCommandBatch>().As<IPersistenceStorageCommandBatch>().WithParameter(TypedParameter.From(commands)));
+            var repository = scope.Resolve<Common.DomRepository>().TestStorage.AllProperties;
+            var record = new TestStorage.AllProperties { ID = Guid.NewGuid(), IntegerProperty = 1 };
+
+            repository.Insert([record]);
+            record.IntegerProperty = 2;
+            repository.Update([record]);
+            repository.Delete([record]);
+
+            Assert.AreEqual(
+                "INSERT True, UPDATE True, DELETE True",
+                TestUtility.Dump(commands, command => $"{command.CommandText.Split(' ').First()} {((Microsoft.Data.SqlClient.SqlCommand)command).EnableOptimizedParameterBinding}"));
+        }
+
+        private sealed class MonitoredCommandBatch(
+            IPersistenceTransaction persistenceTransaction,
+            IPersistenceStorageObjectMappings persistenceMappingConfiguration,
+            DatabaseOptions databaseOptions,
+            CommonConceptsRuntimeOptions commonConceptsRuntimeOptions,
+            List<DbCommand> commands)
+            : MsSqlCommandBatch(persistenceTransaction, persistenceMappingConfiguration, databaseOptions, commonConceptsRuntimeOptions)
+        {
+            protected override DbCommand CreateCommand()
+            {
+                var command = base.CreateCommand();
+                commands.Add(command);
+                return command;
+            }
+        }
+#endif
+
+        /// <summary>
+        /// Each value is different, to detect a value that is saved to a wrong column or a wrong record.
+        /// </summary>
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public void BatchValuesInCorrectColumns(bool separateQueries)
+        {
+            const int count = 45; // More than two batches of the default size.
+            using var scope = TestScope.Create(builder => builder.RegisterInstance(new CommonConceptsRuntimeOptions { SqlCommandBatchSeparateQueries = separateQueries }));
+            var repository = scope.Resolve<Common.DomRepository>().TestStorage.AllProperties;
+            var records = Enumerable.Range(0, count).Select(_ => new TestStorage.AllProperties { ID = Guid.NewGuid() }).ToList();
+            var ids = records.Select(record => record.ID).ToList();
+
+            SetDistinctValues(records, 1000);
+            repository.Insert(records);
+            Assert.AreEqual(TestUtility.DumpSorted(records, DescribeValues), TestUtility.DumpSorted(repository.Load(ids), DescribeValues), "Insert.");
+
+            SetDistinctValues(records, 2000);
+            repository.Update(records);
+            Assert.AreEqual(TestUtility.DumpSorted(records, DescribeValues), TestUtility.DumpSorted(repository.Load(ids), DescribeValues), "Update.");
+
+            repository.Delete(records.Skip(1));
+            Assert.AreEqual(DescribeValues(records[0]), TestUtility.DumpSorted(repository.Load(ids), DescribeValues), "Delete.");
+        }
+
+        /// <summary>
+        /// Every fourth record has null values in half of the properties.
+        /// </summary>
+        private static void SetDistinctValues(List<TestStorage.AllProperties> records, int firstValue)
+        {
+            foreach (var (record, index) in records.Select((record, index) => (record, index)))
+            {
+                int value = firstValue + index;
+                bool hasNulls = index % 4 == 3;
+                record.BinaryProperty = hasNulls ? null : BitConverter.GetBytes(value);
+                record.BoolProperty = index % 2 == 0;
+                record.DateProperty = hasNulls ? null : new DateTime(2020, 1, 1).AddDays(value);
+                record.DateTimeProperty = new DateTime(2020, 1, 1).AddMinutes(value);
+                record.DecimalProperty = hasNulls ? null : value + 0.25m;
+                record.GuidProperty = Guid.NewGuid();
+                record.IntegerProperty = hasNulls ? null : value;
+                record.MoneyProperty = value + 0.75m;
+                record.ShortStringProperty = hasNulls ? null : "short " + value;
+                record.LongStringProperty = "long " + value;
+            }
+        }
+
+        private static string DescribeValues(TestStorage.AllProperties record) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{record.ID} {(record.BinaryProperty == null ? "null" : Convert.ToHexString(record.BinaryProperty))} {record.BoolProperty} {record.DateProperty:yyyy-MM-dd} {record.DateTimeProperty:s}"
+            + $" {record.DecimalProperty:0.00} {record.GuidProperty} {record.IntegerProperty} {record.MoneyProperty:0.00} {record.ShortStringProperty} {record.LongStringProperty}");
 
         [TestMethod]
         public void UpdateOnEntityWithNoProperty()

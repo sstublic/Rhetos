@@ -90,6 +90,11 @@
 * LINQPad integration updated for LINQPad 9 (.NET 10 runtime paths).
 * Optimization: On Microsoft SQL Server, saving entities declares string and binary query parameters with a fixed size (the column length, or MAX),
   so that save commands reuse one cached execution plan instead of compiling a new one for each combination of value lengths.
+* Optimization: On Microsoft SQL Server with the EF Core provider (**Rhetos.MsSql**), saving entities sends the query parameters by position instead of by name
+  (`SqlCommand.EnableOptimizedParameterBinding`). SQL Server matches named parameters in a time that grows with the square of their count: in a test,
+  inserting 20 records with 460 parameters in total took about 5 ms by name, and 0.4 ms by position. Queries and the other database providers are unchanged.
+  New class `MsSqlCommandBatch`, and new overridable method `SqlCommandBatch.CreateCommand`. An `IPersistenceStorageCommandBatch` implementation that an application
+  or a plugin registers in an Autofac module replaces the default one, regardless of the order of the modules.
 
 ## 6.0.0 (2025-09-02)
 

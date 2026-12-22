@@ -18,6 +18,7 @@
 */
 
 using Rhetos.Compiler;
+using Rhetos.Dom.DefaultConcepts;
 using Rhetos.Dsl;
 using Rhetos.EfCore;
 using Rhetos.Extensibility;
@@ -46,6 +47,11 @@ namespace Rhetos.MsSql
 
             codeBuilder.InsertCode(",\r\n            Action<Microsoft.EntityFrameworkCore.Infrastructure.SqlServerDbContextOptionsBuilder> configureSqlServerOptions = null", DbContextCodeGenerator.EntityFrameworkContextOptionsParameterDeclarationTag);
             codeBuilder.InsertCode(", configureSqlServerOptions", DbContextCodeGenerator.EntityFrameworkContextOptionsParameterCallTag);
+
+            codeBuilder.InsertCode(
+                $@"builder.RegisterType<{nameof(MsSqlCommandBatch)}>().As<{nameof(IPersistenceStorageCommandBatch)}>().PreserveExistingDefaults();
+            ",
+                ModuleCodeGenerator.CommonAutofacConfigurationMembersTag);
         }
     }
 }
