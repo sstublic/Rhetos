@@ -86,8 +86,8 @@
   a subquery on that table, so SQL Server can look up each ID by the table's key, instead of reading a JSON list
   that is always planned with a fixed row estimate.
   The table is created by the first such list on a connection, and SQL Server removes it when the connection is closed
-  or reused from the connection pool; the rows are not removed earlier. A list that contains null is sent as one JSON
-  parameter with OPENJSON, so that EF Core applies the configured null semantics to it.
+  or reused from the connection pool; the rows are not removed earlier. If the list contains null, the table contains it too,
+  and EF Core applies the configured null semantics to it.
   Smaller lists and other element types keep EF Core's default parameter translation.
   The EF 6 provider (**Rhetos.MsSqlEf6**) is unchanged.
   New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
@@ -95,8 +95,8 @@
   `IOrmUtility.WhereContains`. The static `EFExpression.WhereContains` on EF Core still sends one collection parameter.
   On SQL Server, the list of 200 or more IDs is copied to the table when the filter is applied to the query,
   not read when the query is executed: if application code changes the list after applying the filter, the query
-  does not see the change (in the generic `In` and `NotIn` filters and in `IOrmUtility.WhereContains`, a smaller list,
-  or a list that contains null, is still read when the query is executed). Rhetos does not change a list after applying it.
+  does not see the change (in the generic `In` and `NotIn` filters and in `IOrmUtility.WhereContains`, a smaller list
+  is still read when the query is executed). Rhetos does not change a list after applying it.
   On SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance:
   an `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component registered as a single instance)
   fails on its first list of 200 or more IDs with Autofac's error that no scope matches the unit-of-work scope tag,

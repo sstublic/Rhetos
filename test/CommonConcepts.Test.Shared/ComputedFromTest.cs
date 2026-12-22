@@ -379,6 +379,38 @@ namespace CommonConcepts.Test
                 TestUtility.DumpSorted(test.TestedInfo.Load(tested.Select(item => item.ID)), item => item.Info));
         }
 
+        /// <summary>
+        /// When a reference is set on existing records, the recompute is filtered by the new values and by the old values (null) in one list.
+        /// </summary>
+        [TestMethod]
+        public void ChangesOnChangedItemsLargeIdListWithNull()
+        {
+            const int n = 200;
+            using var scope = TestScope.Create();
+            var test = scope.Resolve<Common.DomRepository>().TestComputedFrom;
+
+            var parents = Enumerable.Range(0, n).Select(index => new TestComputedFrom.SyncByReferenceParent { ID = Guid.NewGuid(), Name = "p" + index }).ToList();
+            test.SyncByReferenceParent.Insert(parents);
+            var children = parents.Select((_, index) => new TestComputedFrom.SyncByReferenceChild { ID = Guid.NewGuid(), Name = "c" + index }).ToList();
+            test.SyncByReferenceChild.Insert(children);
+            var ids = children.Select(child => child.ID).ToList();
+
+            foreach (var (child, parent) in children.Zip(parents))
+                child.ParentID = parent.ID;
+            test.SyncByReferenceChild.Update(children);
+
+            Assert.AreEqual(
+                TestUtility.DumpSorted(children, child => child.Name + "-" + child.ParentID),
+                TestUtility.DumpSorted(test.SyncByReferenceTarget.Load(ids), item => item.Name + "-" + item.ParentID));
+#if RHETOS_MSSQL
+            int listsWithNull = 0;
+            scope.Resolve<ISqlExecuter>().ExecuteReader(
+                "SELECT COUNT(*) FROM #RhetosIdList WHERE Value IS NULL",
+                reader => listsWithNull = reader.GetInt32(0));
+            Assert.AreNotEqual(0, listsWithNull, "The recompute's list of IDs with null is expected in the temporary table.");
+#endif
+        }
+
         private static readonly Regex FindRecomputesRegex = new Regex(@"Performance\.(?<module>\w+)\.(?<entity>\w+).*DiffFrom\w+: (?<new>.+) new items, (?<old>.+) old items, (?<ins>.+) to insert, (?<upd>.+) to update, (?<del>.+) to delete");
 
         private List<string> FindRecomputes(List<string> log)

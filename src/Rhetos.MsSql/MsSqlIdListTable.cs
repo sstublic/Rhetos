@@ -37,7 +37,9 @@ namespace Rhetos.Dom.DefaultConcepts
         private const string TableName = "#RhetosIdList";
 
         // The command has no parameters, so it is not executed in sp_executesql, and the temporary table outlives the command.
-        private const string CreateTableSql = $"CREATE TABLE {TableName} (Handle uniqueidentifier NOT NULL, Value uniqueidentifier NOT NULL, PRIMARY KEY CLUSTERED (Handle, Value));";
+        // A list may contain null, so the key is a unique index instead of a primary key.
+        // Do not add a named constraint: it would block other sessions from creating their table until the transaction ends.
+        private const string CreateTableSql = $"CREATE TABLE {TableName} (Handle uniqueidentifier NOT NULL, Value uniqueidentifier NULL, INDEX IX_RhetosIdList UNIQUE CLUSTERED (Handle, Value));";
 
         private const string InsertIdsSql = $"INSERT INTO {TableName} (Handle, Value) SELECT {{0}}, value FROM OPENJSON({{1}}) WITH (value uniqueidentifier '$');";
 
@@ -58,9 +60,9 @@ namespace Rhetos.Dom.DefaultConcepts
         }
 
         /// <summary>
-        /// Inserts the distinct IDs into the table as a new list, and returns the list's handle for <see cref="QueryIds"/>.
+        /// Inserts the distinct IDs, and null if the list contains it, into the table as a new list, and returns the list's handle for <see cref="QueryIds"/>.
         /// </summary>
-        public Guid InsertIds(IEnumerable<Guid> ids)
+        public Guid InsertIds(IEnumerable<Guid?> ids)
         {
             var handle = Guid.NewGuid();
             _sqlExecuter.ExecuteSqlRaw(
@@ -76,6 +78,6 @@ namespace Rhetos.Dom.DefaultConcepts
         /// Returns the EF Core query that reads the IDs of the list with the given handle, for composing into other queries of the same <see cref="DbContext"/>.
         /// The handle is a query parameter.
         /// </summary>
-        public IQueryable<Guid> QueryIds(Guid handle) => _dbContext.Database.SqlQueryRaw<Guid>(QueryIdsSql, handle);
+        public IQueryable<Guid?> QueryIds(Guid handle) => _dbContext.Database.SqlQueryRaw<Guid?>(QueryIdsSql, handle);
     }
 }

@@ -69,7 +69,7 @@ namespace Rhetos.CommonConcepts.Test
             // Fixed parameter types and sizes, so that the insert command reuses one query plan for any list (size -1 is nvarchar(max)).
             Assert.AreEqual("@handle UniqueIdentifier size 0, @ids NVarChar size -1", test.SqlExecuter.ReportInsertParameterTypes());
             CollectionAssert.AreEqual(test.SqlExecuter.InsertedHandles(), ReadGuidParameterValues(sql));
-            CollectionAssert.AreEqual(ids, test.SqlExecuter.InsertedIds().Single());
+            CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), test.SqlExecuter.InsertedIds().Single());
         }
 
         [TestMethod]
@@ -118,21 +118,24 @@ namespace Rhetos.CommonConcepts.Test
 
             Assert.AreEqual(expectedWhere, ReadWhereClause(sql), sql);
             Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
-            CollectionAssert.AreEqual(distinctIds, test.SqlExecuter.InsertedIds().Single().Select(id => (Guid?)id).ToList());
+            CollectionAssert.AreEqual(distinctIds, test.SqlExecuter.InsertedIds().Single());
         }
 
         [TestMethod]
-        [DataRow("In")]
-        [DataRow("NotIn")]
-        public void GenericInFilterWithNull(string operation)
+        [DataRow("In", true)]
+        [DataRow("NotIn", true)]
+        [DataRow("In", false)]
+        [DataRow("NotIn", false)]
+        public void GenericInFilterWithNull(string operation, bool useRelationalNulls)
         {
-            var test = new IdListFixture();
+            var test = new IdListFixture(useRelationalNulls);
             var idsWithNull = CreateIds(200).Select(id => (Guid?)id).Append(null).ToList();
 
             string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithNull)).ToQueryString();
 
-            Assert.AreEqual("OPENJSON, parameters: 1", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("", test.SqlExecuter.Report());
+            Assert.AreEqual("#RhetosIdList, parameters: 1", SummarizeListTranslation(sql), sql);
+            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
+            CollectionAssert.AreEqual(idsWithNull, test.SqlExecuter.InsertedIds().Single());
         }
 
         [TestMethod]
@@ -226,7 +229,7 @@ namespace Rhetos.CommonConcepts.Test
 
             public List<Guid> InsertedHandles() => ReadInsertParameters("@handle").Select(parameter => (Guid)parameter.Value).ToList();
 
-            public List<List<Guid>> InsertedIds() => ReadInsertParameters("@ids").Select(parameter => JsonSerializer.Deserialize<List<Guid>>((string)parameter.Value)).ToList();
+            public List<List<Guid?>> InsertedIds() => ReadInsertParameters("@ids").Select(parameter => JsonSerializer.Deserialize<List<Guid?>>((string)parameter.Value)).ToList();
 
             /// <summary>
             /// Returns the database type and size of the insert command's parameters, for example "@handle UniqueIdentifier size 0, @ids NVarChar size -1".

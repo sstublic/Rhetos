@@ -52,8 +52,8 @@ namespace Rhetos.Dom.DefaultConcepts
         /// <summary>
         /// Optimizes the 'contains' operations in the predicate for the given query, for example depending on the query provider.
         /// The returned predicate should only be applied to this query.
-        /// On EF Core with SQL Server, this method inserts each list of 200 or more IDs that does not contain null
-        /// into a temporary table of the current database connection, and the returned predicate reads the list from that table:
+        /// On EF Core with SQL Server, this method inserts each list of 200 or more IDs into a temporary table
+        /// of the current database connection, and the returned predicate reads the list from that table:
         /// the list's values are copied when this method is called, so later changes of the list are not seen by the query.
         /// </summary>
         /// <remarks>

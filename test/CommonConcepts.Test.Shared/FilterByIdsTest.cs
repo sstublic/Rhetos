@@ -544,6 +544,7 @@ namespace CommonConcepts.Test
                 .Select(child => child.Name);
             var actual = repository.Child.Query(new FilterCriteria(nameof(TestReference.Child.ParentID), operation, parentIds)).Select(child => child.Name).ToList();
             Assert.AreEqual(TestUtility.DumpSorted(expected), TestUtility.DumpSorted(actual));
+            Assert.AreEqual($"rows {parentIds.Distinct().Count()}, lists 1", SummarizeIdListTable(scope));
         }
 
         /// <summary>

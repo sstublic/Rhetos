@@ -41,24 +41,19 @@ namespace Rhetos.Dom.DefaultConcepts
 
         /// <summary>
         /// Inserts the list into the temporary table, and returns the 'contains' operation on a subquery that reads the list from the table.
-        /// A list that contains null is sent as one collection parameter (see the base method).
+        /// If the list contains null, the table contains it too, so EF Core applies the configured null semantics to it.
         /// </summary>
         protected override Expression SendLargeIdListToDatabase(MethodCallExpression contains, Expression list, ICollection ids, Expression id)
         {
-            // The table holds no null. With a collection parameter, EF Core applies the configured null semantics to the list's null.
-            // The ID type is the list's element type, so a list of Guid is never enumerated here.
-            if (id.Type == typeof(Guid?) && ids.Cast<Guid?>().Contains(null))
-                return base.SendLargeIdListToDatabase(contains, list, ids, id);
-
-            Guid handle = _idListTable.Value.InsertIds(ids.Cast<Guid>());
+            Guid handle = _idListTable.Value.InsertIds(ids.Cast<Guid?>());
             return Expression.Call(
-                QueryableContainsGuidMethod,
+                QueryableContainsMethod,
                 _idListTable.Value.QueryIds(handle).Expression,
-                id.Type == typeof(Guid) ? id : Expression.Convert(id, typeof(Guid)));
+                Expression.Convert(id, typeof(Guid?)));
         }
 
-        private static readonly MethodInfo QueryableContainsGuidMethod = typeof(Queryable).GetMethods()
+        private static readonly MethodInfo QueryableContainsMethod = typeof(Queryable).GetMethods()
             .Single(method => method.Name == nameof(Queryable.Contains) && method.GetParameters().Length == 2)
-            .MakeGenericMethod(typeof(Guid));
+            .MakeGenericMethod(typeof(Guid?));
     }
 }

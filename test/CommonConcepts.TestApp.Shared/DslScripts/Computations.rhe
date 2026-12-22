@@ -673,6 +673,41 @@ Module TestComputedFrom
         ChangesOnChangedItems TestComputedFrom.SyncByKeySource 'FilterAll' 'changedItems => new FilterAll()';
     }
     
+    // The records are recomputed by a reference that may be null, so the filter's list of IDs may contain null.
+    Entity SyncByReferenceParent
+    {
+        ShortString Name;
+    }
+
+    Entity SyncByReferenceChild
+    {
+        ShortString Name;
+        Reference Parent TestComputedFrom.SyncByReferenceParent;
+    }
+
+    SqlQueryable SyncByReferenceSource
+        "SELECT
+            c.ID,
+            c.ParentID,
+            c.Name
+        FROM
+            TestComputedFrom.SyncByReferenceChild c"
+    {
+        Reference Parent TestComputedFrom.SyncByReferenceParent;
+        ShortString Name;
+
+        ChangesOnChangedItems TestComputedFrom.SyncByReferenceChild 'FilterCriteria'
+            'changedItems => new FilterCriteria("ParentID", "In", changedItems.Select(item => item.ParentID).Distinct().ToArray())';
+    }
+
+    Persisted SyncByReferenceTarget TestComputedFrom.SyncByReferenceSource
+    {
+        AllProperties;
+        KeepSynchronized;
+    }
+
+    //==========================================================
+
     Persisted SyncByKeyTarget TestComputedFrom.SyncByKeySource
     {
         AllProperties;
