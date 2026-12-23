@@ -386,7 +386,8 @@ namespace CommonConcepts.Test
         public void ChangesOnChangedItemsLargeIdListWithNull()
         {
             const int n = 200;
-            using var scope = TestScope.Create();
+            var sqlLog = new SqlExecuterLog();
+            using var scope = TestScope.Create(builder => builder.ConfigureSqlExecuterMonitor(sqlLog));
             var test = scope.Resolve<Common.DomRepository>().TestComputedFrom;
 
             var parents = Enumerable.Range(0, n).Select(index => new TestComputedFrom.SyncByReferenceParent { ID = Guid.NewGuid(), Name = "p" + index }).ToList();
@@ -404,10 +405,11 @@ namespace CommonConcepts.Test
                 TestUtility.DumpSorted(test.SyncByReferenceTarget.Load(ids), item => item.Name + "-" + item.ParentID));
 #if RHETOS_MSSQL
             int listsWithNull = 0;
-            scope.Resolve<ISqlExecuter>().ExecuteReader(
-                "SELECT COUNT(*) FROM #RhetosIdList WHERE Value IS NULL",
-                reader => listsWithNull = reader.GetInt32(0));
-            Assert.AreNotEqual(0, listsWithNull, "The recompute's list of IDs with null is expected in the temporary table.");
+            foreach (string table in FilterByIdsTest.FindIdListTables(sqlLog))
+                scope.Resolve<ISqlExecuter>().ExecuteReader(
+                    $"SELECT COUNT(*) FROM {table} WHERE Value IS NULL",
+                    reader => listsWithNull += reader.GetInt32(0));
+            Assert.AreNotEqual(0, listsWithNull, "The recompute's list of IDs with null is expected in a temporary table.");
 #endif
         }
 

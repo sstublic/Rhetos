@@ -28,6 +28,16 @@
 * The generated `Common.ExecutionContext` constructor has a new parameter `ormUtility` (`Lazy<IOrmUtility>`, after `sqlExecuter`).
   Code that calls the constructor directly, for example a unit-test helper, does not compile until the argument is added.
   Components resolved by Autofac are not affected.
+  * A class derived from `Common.ExecutionContext` that uses the protected default constructor, for example in unit tests,
+    still compiles, but it must set the new member `_ormUtility`. Otherwise `Load(ids)` and `Filter(query, ids)` throw
+    a `NullReferenceException` for two or more IDs, and so do the generated methods that call them.
+* On EF Core with SQL Server, a filter by a list of 200 or more IDs can only be used on the database connection of its unit-of-work scope,
+  because the list is in a temporary table: it fails on a query of another `DbContext` with its own connection,
+  and it cannot be created while a data reader is open on the same connection, unless the connection string enables MARS.
+* On EF Core with SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance:
+  an `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component registered as a single instance)
+  fails on its first list of 200 or more IDs with Autofac's error that no scope matches the unit-of-work scope tag,
+  because the temporary tables belong to the unit-of-work scope.
 
 ### Performance improvements
 
@@ -81,15 +91,18 @@
   (for example, the generated repository `Filter` method and `ChangesOnReferenced` computations) no longer inserts
   the IDs into the `Common.FilterId` table. For the repository ID filters (`Filter(query, ids)`, `Query(ids)`, `Load(ids)`)
   and the generic `In` and `NotIn` filters on ID and reference properties, PostgreSQL receives such a list as one array
-  parameter, as before. SQL Server receives it as rows: one command inserts the distinct IDs from a JSON parameter into
-  the temporary table `#RhetosIdList (Handle, Value)` of the current database connection, and the query filters by
-  a subquery on that table, so SQL Server can look up each ID by the table's key, instead of reading a JSON list
-  that is always planned with a fixed row estimate.
-  The table is created by the first such list on a connection, and SQL Server removes it when the connection is closed
-  or reused from the connection pool; the rows are not removed earlier. If the list contains null, the table contains it too,
-  and EF Core applies the configured null semantics to it.
+  parameter, as before. SQL Server receives it as rows: Rhetos creates a temporary table for each list (`#RhetosIdList1`,
+  `#RhetosIdList2`, ...), inserts the distinct IDs from a JSON parameter, and the query filters by a subquery on that table.
+  SQL Server can look up each ID by the table's key, and it knows the size of the list, instead of reading a JSON list
+  that is always planned with a fixed row estimate. Rhetos adds `OPTION (RECOMPILE)` to a query that reads such a table,
+  because SQL Server would otherwise reuse a query plan that was created for the size of an earlier list.
+  SQL Server therefore creates a new query plan on each execution of such a query.
+  SQL Server removes the tables when the transaction is rolled back, or the connection is closed or reused from the connection pool.
+  If an application adds its own `OPTION` clause to EF Core commands, for example with a command interceptor,
+  it should not add it to the commands that contain `#RhetosIdList`, because SQL Server allows only one such clause.
+  If the list contains null, the table contains it too, and EF Core applies the configured null semantics to it.
   Smaller lists and other element types keep EF Core's default parameter translation.
-  The EF 6 provider (**Rhetos.MsSqlEf6**) is unchanged.
+  On the EF 6 provider (**Rhetos.MsSqlEf6**), only `Load(ids)` is changed: see the next note.
   New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
   New property `ExecutionContext.OrmUtility`; the generated `Filter(query, ids)` and `Load(ids)` methods call
   `IOrmUtility.WhereContains`. The static `EFExpression.WhereContains` on EF Core still sends one collection parameter.
@@ -97,10 +110,10 @@
   not read when the query is executed: if application code changes the list after applying the filter, the query
   does not see the change (in the generic `In` and `NotIn` filters and in `IOrmUtility.WhereContains`, a smaller list
   is still read when the query is executed). Rhetos does not change a list after applying it.
-  On SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance:
-  an `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component registered as a single instance)
-  fails on its first list of 200 or more IDs with Autofac's error that no scope matches the unit-of-work scope tag,
-  because the temporary table belongs to the unit-of-work scope.
+* The repository method `Load(ids)` reads all records with one query, the same as `Filter(query, ids)`,
+  instead of one query for each 500 IDs. The order of the returned records was never specified, but it may be different now,
+  and an ID that is repeated in the list returns its record once. On EF 6, a list of 200 or more IDs
+  is inserted into the `Common.FilterId` table.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
   System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,

@@ -38,8 +38,8 @@ namespace Rhetos.CommonConcepts.Test
 {
     /// <summary>
     /// SQL Server implementation of <see cref="IOrmUtility.WhereContains"/> and <see cref="IOrmUtility.OptimizeContains(IQueryable, Expression)"/>,
-    /// with the temporary table <see cref="MsSqlIdListTable"/>. The queries are translated to SQL without connecting to the database,
-    /// and the table's SQL commands are recorded instead of executed.
+    /// with the temporary tables of <see cref="MsSqlIdListTable"/>. The queries are translated to SQL without connecting to the database,
+    /// and the SQL commands of the tables are recorded instead of executed.
     /// </summary>
     [TestClass]
     public class MsSqlContainsOptimizationTest
@@ -64,11 +64,11 @@ namespace Rhetos.CommonConcepts.Test
 
             string sql = test.OrmUtility.WhereContains(test.DbContext.Items, ids, item => item.ID).ToQueryString();
 
-            Assert.AreEqual("#RhetosIdList, parameters: 1", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
-            // Fixed parameter types and sizes, so that the insert command reuses one query plan for any list (size -1 is nvarchar(max)).
-            Assert.AreEqual("@handle UniqueIdentifier size 0, @ids NVarChar size -1", test.SqlExecuter.ReportInsertParameterTypes());
-            CollectionAssert.AreEqual(test.SqlExecuter.InsertedHandles(), ReadGuidParameterValues(sql));
+            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
+            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
+            Assert.AreEqual("@ids NVarChar size -1", test.SqlExecuter.ReportInsertParameterTypes()); // Size -1 is nvarchar(max), for a list of any size.
+            CollectionAssert.AreEqual(test.SqlExecuter.CreatedTables(), test.SqlExecuter.InsertedTables());
+            CollectionAssert.AreEqual(test.SqlExecuter.InsertedTables(), ReadIdListTables(sql), sql);
             CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), test.SqlExecuter.InsertedIds().Single());
         }
 
@@ -80,11 +80,14 @@ namespace Rhetos.CommonConcepts.Test
             string sql1 = test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(200), item => item.ID).ToQueryString();
             string sql2 = test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(300), item => item.ID).ToQueryString();
 
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
-            var handles = test.SqlExecuter.InsertedHandles();
-            Assert.AreEqual(2, handles.Distinct().Count());
-            CollectionAssert.AreEqual(handles, ReadGuidParameterValues(sql1).Concat(ReadGuidParameterValues(sql2)).ToList());
-            Assert.AreEqual(RemoveParameterDeclarations(sql1), RemoveParameterDeclarations(sql2), "The same SQL text for any list.");
+            Assert.AreEqual(
+                "CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1; CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1",
+                test.SqlExecuter.Report());
+            var tables = test.SqlExecuter.InsertedTables();
+            Assert.AreEqual(2, tables.Distinct().Count());
+            CollectionAssert.AreEqual(test.SqlExecuter.CreatedTables(), tables);
+            CollectionAssert.AreEqual(tables, ReadIdListTables(sql1).Concat(ReadIdListTables(sql2)).ToList());
+            Assert.AreEqual(ReplaceGeneratedTableNames(sql1), ReplaceGeneratedTableNames(sql2), "The same SQL text for any list, except the table name.");
         }
 
         [TestMethod]
@@ -97,17 +100,20 @@ namespace Rhetos.CommonConcepts.Test
 
             string sql = test.DbContext.Items.Where((Expression<Func<Item, bool>>)test.OrmUtility.OptimizeContains(test.DbContext.Items, predicate)).ToQueryString();
 
-            Assert.AreEqual("#RhetosIdList, parameters: 2", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
-            CollectionAssert.AreEqual(test.SqlExecuter.InsertedHandles(), ReadGuidParameterValues(sql));
+            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
+            Assert.AreEqual(
+                "CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1; CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1",
+                test.SqlExecuter.Report());
+            Assert.AreEqual(2, test.SqlExecuter.InsertedTables().Distinct().Count());
+            CollectionAssert.AreEqual(test.SqlExecuter.InsertedTables(), ReadIdListTables(sql), sql);
         }
 
         [TestMethod]
-        [DataRow("In", true, "WHERE [i].[ParentID] IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList WHERE Handle = @p ) AS [s] )")]
-        [DataRow("NotIn", true, "WHERE [i].[ParentID] NOT IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList WHERE Handle = @p ) AS [s] )")]
+        [DataRow("In", true, "WHERE [i].[ParentID] IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList ) AS [s] )")]
+        [DataRow("NotIn", true, "WHERE [i].[ParentID] NOT IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList ) AS [s] )")]
         // With EF Core's null semantics (not the database null semantics), a nullable ID is compared in EXISTS.
-        [DataRow("In", false, "WHERE EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList WHERE Handle = @p ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
-        [DataRow("NotIn", false, "WHERE NOT EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList WHERE Handle = @p ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
+        [DataRow("In", false, "WHERE EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
+        [DataRow("NotIn", false, "WHERE NOT EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
         public void GenericInFilterWithDuplicates(string operation, bool useRelationalNulls, string expectedWhere)
         {
             var test = new IdListFixture(useRelationalNulls);
@@ -117,7 +123,7 @@ namespace Rhetos.CommonConcepts.Test
             string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithDuplicates)).ToQueryString();
 
             Assert.AreEqual(expectedWhere, ReadWhereClause(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
+            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
             CollectionAssert.AreEqual(distinctIds, test.SqlExecuter.InsertedIds().Single());
         }
 
@@ -133,8 +139,8 @@ namespace Rhetos.CommonConcepts.Test
 
             string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithNull)).ToQueryString();
 
-            Assert.AreEqual("#RhetosIdList, parameters: 1", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 2", test.SqlExecuter.Report());
+            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
+            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
             CollectionAssert.AreEqual(idsWithNull, test.SqlExecuter.InsertedIds().Single());
         }
 
@@ -222,25 +228,27 @@ namespace Rhetos.CommonConcepts.Test
             }
 
             /// <summary>
-            /// Returns the first two words and the parameter count of each command, for example "INSERT INTO, parameters: 2".
+            /// Returns the first two words and the parameter count of each command, for example "INSERT INTO, parameters: 1".
             /// </summary>
             public string Report() => string.Join("; ", _commands.Select(command =>
                 $"{string.Join(" ", command.Sql.Split(' ').Take(2))}, parameters: {command.Parameters?.Length ?? 0}"));
 
-            public List<Guid> InsertedHandles() => ReadInsertParameters("@handle").Select(parameter => (Guid)parameter.Value).ToList();
+            public List<string> CreatedTables() => _commands.Where(command => !IsInsert(command)).SelectMany(command => ReadIdListTables(command.Sql)).ToList();
 
-            public List<List<Guid?>> InsertedIds() => ReadInsertParameters("@ids").Select(parameter => JsonSerializer.Deserialize<List<Guid?>>((string)parameter.Value)).ToList();
+            public List<string> InsertedTables() => _commands.Where(IsInsert).SelectMany(command => ReadIdListTables(command.Sql)).ToList();
+
+            public List<List<Guid?>> InsertedIds() => _commands
+                .Where(IsInsert)
+                .Select(command => command.Parameters.Cast<SqlParameter>().Single(parameter => parameter.ParameterName == "@ids"))
+                .Select(parameter => JsonSerializer.Deserialize<List<Guid?>>((string)parameter.Value))
+                .ToList();
 
             /// <summary>
-            /// Returns the database type and size of the insert command's parameters, for example "@handle UniqueIdentifier size 0, @ids NVarChar size -1".
+            /// Returns the database type and size of the insert command's parameters, for example "@ids NVarChar size -1".
             /// </summary>
             public string ReportInsertParameterTypes() => string.Join("; ", _commands
                 .Where(IsInsert)
                 .Select(command => string.Join(", ", command.Parameters.Cast<SqlParameter>().Select(parameter => $"{parameter.ParameterName} {parameter.SqlDbType} size {parameter.Size}"))));
-
-            private IEnumerable<SqlParameter> ReadInsertParameters(string name) => _commands
-                .Where(IsInsert)
-                .Select(command => command.Parameters.Cast<SqlParameter>().Single(parameter => parameter.ParameterName == name));
 
             private static bool IsInsert((string Sql, object[] Parameters) command) => command.Sql.StartsWith("INSERT INTO", StringComparison.Ordinal);
 
@@ -254,7 +262,7 @@ namespace Rhetos.CommonConcepts.Test
         }
 
         /// <summary>
-        /// Returns how the SQL query sends the list, for example "IN, parameters: 200", "OPENJSON, parameters: 1" or "#RhetosIdList, parameters: 1".
+        /// Returns how the SQL query sends the list, for example "IN, parameters: 200", "OPENJSON, parameters: 1" or "#RhetosIdList, parameters: 0".
         /// </summary>
         private static string SummarizeListTranslation(string sql)
         {
@@ -263,23 +271,24 @@ namespace Rhetos.CommonConcepts.Test
             return $"{operation}, parameters: {parameterCount}";
         }
 
-        // ToQueryString declares a raw SQL parameter without the '@' prefix, for example "DECLARE p0 uniqueIdentifier = '...';".
-        private static List<Guid> ReadGuidParameterValues(string sql) =>
-            Regex.Matches(sql, @"^DECLARE @?\w+ uniqueidentifier = '(?<value>[^']+)';", RegexOptions.Multiline | RegexOptions.IgnoreCase)
-                .Select(match => Guid.Parse(match.Groups["value"].Value))
+        private static List<string> ReadIdListTables(string sql) =>
+            Regex.Matches(sql, @"#RhetosIdList\w*")
+                .Select(match => match.Value)
                 .ToList();
 
-        private static string RemoveParameterDeclarations(string sql) =>
-            Regex.Replace(sql, "^DECLARE .*\r?\n", "", RegexOptions.Multiline);
+        /// <summary>
+        /// Each list has a table with a generated name, for example "#RhetosIdList1". Returns the SQL with "#RhetosIdList" instead.
+        /// </summary>
+        private static string ReplaceGeneratedTableNames(string sql) =>
+            Regex.Replace(sql, @"#RhetosIdList\d+", "#RhetosIdList");
 
         /// <summary>
-        /// Returns the WHERE clause in one line, with the parameter names replaced by "@p".
+        /// Returns the WHERE clause in one line, without the generated part of the table name.
         /// </summary>
         private static string ReadWhereClause(string sql)
         {
-            string query = RemoveParameterDeclarations(sql);
-            string where = query[query.IndexOf("WHERE", StringComparison.Ordinal)..];
-            return Regex.Replace(Regex.Replace(where, @"\s+", " "), @"@\w+", "@p").Trim();
+            string where = sql[sql.IndexOf("WHERE", StringComparison.Ordinal)..];
+            return Regex.Replace(ReplaceGeneratedTableNames(where), @"\s+", " ").Trim();
         }
     }
 }

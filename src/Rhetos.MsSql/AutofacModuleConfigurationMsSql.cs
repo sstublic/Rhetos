@@ -48,7 +48,7 @@ namespace Rhetos.MsSql
             {
                 // CommonConcepts:
                 builder.RegisterType<MsSqlOrmUtility>().As<IOrmUtility>().InstancePerLifetimeScope();
-                // One table per database connection: the connection is owned by the unit-of-work scope.
+                // It numbers the temporary tables on a database connection, and the connection is owned by the unit-of-work scope.
                 builder.RegisterType<MsSqlIdListTable>().InstancePerMatchingLifetimeScope(UnitOfWorkScope.ScopeName);
             }
 

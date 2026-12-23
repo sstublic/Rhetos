@@ -21,6 +21,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Rhetos;
 using Rhetos.Dom.DefaultConcepts;
 using Rhetos.Extensibility;
+using Rhetos.Persistence;
 using Rhetos.Processing;
 using Rhetos.Processing.DefaultCommands;
 using Rhetos.TestCommon;
@@ -29,13 +30,17 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
+#if RHETOS_MSSQL
+using Microsoft.EntityFrameworkCore;
+#endif
 
 namespace CommonConcepts.Test
 {
     /// <summary>
     /// Filtering by a list of IDs, see OrmRepositoryBase.Filter(query, ids).
     /// EF6 filters large ID lists by inserting the IDs into the Common.FilterId table.
-    /// EF Core does not use the table: on SQL Server it inserts a large ID list into the temporary table #RhetosIdList,
+    /// EF Core does not use the table: on SQL Server it inserts each large ID list into its own temporary table #RhetosIdList...,
     /// on PostgreSQL it sends the ID list as query parameters.
     /// </summary>
     [TestClass]
@@ -43,12 +48,12 @@ namespace CommonConcepts.Test
     {
         /// <summary>
         /// The smallest ID list that EF6 filters by the Common.FilterId table,
-        /// and that EF Core on SQL Server inserts into the temporary table.
+        /// and that EF Core on SQL Server inserts into a temporary table.
         /// </summary>
         private const int LargeIdListSize = 200;
 
         /// <summary>
-        /// The temporary table of the current database connection where EF Core on SQL Server inserts the large ID lists.
+        /// The beginning of the name of each temporary table where EF Core on SQL Server inserts a large ID list. The rest of the name is generated for each list.
         /// </summary>
         private const string IdListTable = "#RhetosIdList";
 
@@ -295,7 +300,7 @@ namespace CommonConcepts.Test
         /// <summary>
         /// Executes <paramref name="arrange"/> and then <paramref name="act"/> in one transaction, and asserts that
         /// <paramref name="act"/> used the Common.FilterId table on EF6, but not on EF Core,
-        /// and that on EF Core with SQL Server it inserted the IDs into the temporary table #RhetosIdList,
+        /// and that on EF Core with SQL Server it inserted the IDs into a temporary table #RhetosIdList...,
         /// unless the IDs filter an in-memory query (<paramref name="inMemoryQuery"/>).
         /// The Common.FilterId usage is detected by the SQL commands executed by Rhetos and by the table's row count,
         /// since the inserted IDs are deleted only when the transaction is committed.
@@ -328,9 +333,9 @@ namespace CommonConcepts.Test
             int idListInserts = sqlLog.Count(sql => sql.Contains("INSERT INTO " + IdListTable, StringComparison.Ordinal));
             Console.WriteLine($"{IdListTable} inserts: {idListInserts}");
             if (inMemoryQuery)
-                Assert.AreEqual(0, idListInserts, $"An in-memory query is expected to filter by the ID list without the {IdListTable} table.");
+                Assert.AreEqual(0, idListInserts, $"An in-memory query is expected to filter by the ID list without a temporary table {IdListTable}.");
             else
-                Assert.IsTrue(idListInserts > 0, $"EF Core on SQL Server is expected to insert large ID lists into the {IdListTable} table.");
+                Assert.IsTrue(idListInserts > 0, $"EF Core on SQL Server is expected to insert large ID lists into temporary tables {IdListTable}.");
 #endif
         }
 
@@ -342,8 +347,8 @@ namespace CommonConcepts.Test
 
         //=======================================================================
         // Results for different list sizes, including the limits of the ID list translation on EF Core with SQL Server:
-        // The ID filters (Filter, Query(ids), and Load(ids) in batches of 500 IDs) and the generic In filter on ID and reference properties
-        // insert a list of 200 or more IDs into the temporary table #RhetosIdList, and filter by a subquery on that table.
+        // The ID filters (Filter, Query(ids), and Load(ids)) and the generic In filter on ID and reference properties
+        // insert a list of 200 or more IDs into a new temporary table #RhetosIdList..., and filter by a subquery on that table.
         // A smaller list keeps EF Core's default translation: SQL Server allows 2100 parameters per command, and EF Core sends one parameter per ID
         // while the command has at most 2098 parameters in total (including other query parameters), otherwise it sends the IDs in a single JSON parameter.
 
@@ -385,6 +390,78 @@ namespace CommonConcepts.Test
                 expected,
                 repository.Load(ids).Select(item => item.i).OrderBy(i => i).ToList(),
                 "Load by IDs.");
+        }
+
+        [TestMethod]
+        public void LoadByIdsWithDuplicates()
+        {
+            using var scope = TestScope.Create();
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var records = CreateTest10SimpleRecords(600);
+            ReplaceTest10SimpleRecords(scope, records);
+
+            // The first and the last ID in the list are the same.
+            var ids = records.Append(records[0]).Select(record => record.ID).ToList();
+
+            CollectionAssert.AreEqual(
+                records.Select(record => record.i).ToList(),
+                repository.Load(ids).Select(item => item.i).OrderBy(i => i).ToList());
+        }
+
+        [TestMethod]
+        public void TwoLargeIdListsInOneQuery()
+        {
+            var sqlLog = new SqlExecuterLog();
+            using var scope = TestScope.Create(builder => builder.ConfigureSqlExecuterMonitor(sqlLog));
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var records = CreateTest10SimpleRecords(4);
+            ReplaceTest10SimpleRecords(scope, records);
+
+            var ids1 = CreateIdList(records.Take(2), LargeIdListSize);
+            var ids2 = CreateIdList(records.Skip(1).Take(2), LargeIdListSize + 100);
+            var query = repository.Filter(repository.Filter(repository.Query(), ids1), ids2);
+
+            Assert.AreEqual("1", TestUtility.DumpSorted(query.Select(item => item.i).ToList()));
+#if RHETOS_MSSQL
+            Assert.AreEqual($"{ids1.Count}, {ids2.Count}", SummarizeIdListTables(scope, sqlLog));
+#endif
+        }
+
+        [TestMethod]
+        public void LargeIdListQueryAfterLaterList()
+        {
+            using var scope = TestScope.Create();
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var records = CreateTest10SimpleRecords(4);
+            ReplaceTest10SimpleRecords(scope, records);
+
+            var query1 = repository.Filter(repository.Query(), CreateIdList(records.Take(2), LargeIdListSize)).Select(item => item.i);
+            var query2 = repository.Filter(repository.Query(), CreateIdList(records.Skip(2), LargeIdListSize)).Select(item => item.i);
+
+            Assert.AreEqual("0, 1", TestUtility.DumpSorted(query1.ToList()), "The query of the first list, after the second list.");
+            Assert.AreEqual("2, 3", TestUtility.DumpSorted(query2.ToList()), "The query of the second list.");
+            Assert.AreEqual("0, 1", TestUtility.DumpSorted(query1.ToList()), "The query of the first list, second execution.");
+        }
+
+        /// <summary>
+        /// Some repositories do not allow reading without a filter, but loading no records is allowed.
+        /// </summary>
+        [TestMethod]
+        public void LoadEmptyIdListDoesNotCreateQuery()
+        {
+            using var scope = TestScope.Create();
+            var repository = scope.Resolve<Common.DomRepository>().Common.MyClaim;
+
+            TestUtility.ShouldFail<UserException>(() => repository.Query(), "Reading Common.MyClaim without filter is not permitted");
+            Assert.AreEqual(0, repository.Load(new List<Guid>()).Length);
+        }
+
+        /// <summary>
+        /// Returns a list of <paramref name="count"/> IDs: the IDs of the given records, and random IDs that do not exist in the database.
+        /// </summary>
+        private static List<Guid> CreateIdList(IEnumerable<Test10.Simple> records, int count)
+        {
+            return records.Concat(CreateTest10SimpleRecords(count)).Take(count).Select(record => record.ID).ToList();
         }
 
         /// <summary>
@@ -461,16 +538,202 @@ namespace CommonConcepts.Test
         }
 
         [TestMethod]
+        [DataRow(0, 0, "")]
+        [DataRow(1, 1, "")]
+        [DataRow(199, 1, "")]
+        [DataRow(200, 1, "200")]
+        [DataRow(2099, 1, "2099")]
+        public void LoadByIdsReadsOnce(int idCount, int expectedReads, string expectedTables)
+        {
+            var sqlLog = new SqlExecuterLog();
+            var entityFrameworkLog = new List<string>();
+            using var scope = TestScope.Create(builder => builder
+                .ConfigureSqlExecuterMonitor(sqlLog)
+                .ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var records = CreateTest10SimpleRecords(idCount + 1); // The last record is not requested.
+            ReplaceTest10SimpleRecords(scope, records);
+            var requestedRecords = records.Take(idCount).ToList();
+
+            var loaded = repository.Load(requestedRecords.Select(record => record.ID).ToList());
+
+            CollectionAssert.AreEqual(
+                requestedRecords.Select(record => record.i).ToList(),
+                loaded.Select(item => item.i).OrderBy(i => i).ToList());
+            Assert.AreEqual(expectedReads, entityFrameworkLog.Count, string.Join(Environment.NewLine, entityFrameworkLog));
+            Assert.AreEqual(expectedTables, SummarizeIdListTables(scope, sqlLog));
+        }
+
+        /// <summary>
+        /// The size of an earlier list must not be used for a later list. In consecutive scopes on the same pooled connection
+        /// the SQL text of the query is the same, including the temporary table's name, so SQL Server could reuse the query plan.
+        /// </summary>
+        [TestMethod]
+        public void SqlServerKnowsSizeOfEachIdList()
+        {
+            var listSizes = new[] { LargeIdListSize, 5000, LargeIdListSize };
+            var listSizesInPlans = new List<double>();
+            var executedQueries = new List<string>();
+            var sessionIds = new List<short>();
+            foreach (int listSize in listSizes)
+            {
+                var entityFrameworkLog = new List<string>();
+                using var scope = TestScope.Create(builder => builder.ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+                var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+                var ids = CreateTest10SimpleRecords(listSize).Select(record => record.ID).ToList();
+
+                Assert.AreEqual(0, repository.Filter(repository.Query(), ids).Select(item => item.ID).ToList().Count);
+                executedQueries.Add(entityFrameworkLog.Single());
+                listSizesInPlans.Add(ReadIdListSizeFromQueryPlan(scope, executedQueries.Last()));
+                sessionIds.Add(ReadSessionId(scope));
+            }
+
+            Assert.AreEqual(1, sessionIds.Distinct().Count(), $"All scopes are expected to run on the same pooled connection. Session IDs: {string.Join(", ", sessionIds)}.");
+            Assert.AreEqual(1, executedQueries.Distinct().Count(), string.Join(Environment.NewLine, executedQueries));
+            Assert.AreEqual(TestUtility.Dump(listSizes), TestUtility.Dump(listSizesInPlans));
+        }
+
+        /// <summary>
+        /// The queries have the same SQL text, including the temporary table's name, and each one must read the list of its own scope.
+        /// </summary>
+        [TestMethod]
+        public void SameQueryInConsecutiveScopesReadsItsOwnIdList()
+        {
+            var executedQueries = new List<string>();
+            foreach (int recordCount in new[] { 2, 5, 3 })
+            {
+                var entityFrameworkLog = new List<string>();
+                using var scope = TestScope.Create(builder => builder.ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+                var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+                var requested = CreateTest10SimpleRecords(recordCount);
+                ReplaceTest10SimpleRecords(scope, requested.Concat(CreateTest10SimpleRecords(10)));
+
+                var ids = repository.Filter(repository.Query(), CreateIdList(requested, LargeIdListSize)).Select(item => item.ID).ToList();
+
+                Assert.AreEqual(TestUtility.DumpSorted(requested.Select(record => record.ID)), TestUtility.DumpSorted(ids));
+                executedQueries.Add(entityFrameworkLog.Single());
+            }
+            Assert.AreEqual(1, executedQueries.Distinct().Count(), string.Join(Environment.NewLine, executedQueries));
+        }
+
+        /// <summary>
+        /// Each kind of EF Core command must have the option that prevents SQL Server from reusing a query plan of an earlier list.
+        /// </summary>
+        [TestMethod]
+        [DataRow("ToList")]
+        [DataRow("ToListAsync")]
+        [DataRow("ExecuteUpdate")]
+        [DataRow("ExecuteUpdateAsync")]
+        [DataRow("ExecuteDelete")]
+        [DataRow("ExecuteDeleteAsync")]
+        public void LargeIdListInEachKindOfCommand(string command)
+        {
+            var entityFrameworkLog = new List<string>();
+            using var scope = TestScope.Create(builder => builder.ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var requested = CreateTest10SimpleRecords(3);
+            ReplaceTest10SimpleRecords(scope, requested.Concat(CreateTest10SimpleRecords(10)));
+            var query = repository.Filter(repository.Query(), CreateIdList(requested, LargeIdListSize));
+
+            int affectedRecords = command switch
+            {
+                "ToList" => query.ToList().Count,
+                "ToListAsync" => query.ToListAsync().GetAwaiter().GetResult().Count,
+                "ExecuteUpdate" => query.ExecuteUpdate(update => update.SetProperty(item => item.i, 100)),
+                "ExecuteUpdateAsync" => query.ExecuteUpdateAsync(update => update.SetProperty(item => item.i, 100)).GetAwaiter().GetResult(),
+                "ExecuteDelete" => query.ExecuteDelete(),
+                "ExecuteDeleteAsync" => query.ExecuteDeleteAsync().GetAwaiter().GetResult(),
+                _ => throw new ArgumentException(command),
+            };
+
+            Assert.AreEqual(requested.Count, affectedRecords);
+            StringAssert.EndsWith(entityFrameworkLog.Single(), "OPTION (RECOMPILE)");
+        }
+
+        /// <summary>
+        /// A query without an ID list in a temporary table must be able to reuse its query plan.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Filter", 199)] // One less than the smallest list that is inserted into a temporary table.
+        [DataRow("LINQ Contains", 200)]
+        [DataRow("LINQ Contains", 2099)] // EF Core sends this list as JSON.
+        [DataRow("no list", 0)]
+        public void OtherQueriesReuseQueryPlan(string filter, int idCount)
+        {
+            var entityFrameworkLog = new List<string>();
+            using var scope = TestScope.Create(builder => builder.ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+            var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
+            var records = CreateTest10SimpleRecords(3);
+            ReplaceTest10SimpleRecords(scope, records);
+            var ids = CreateIdList(records, idCount);
+
+            var query = filter switch
+            {
+                "Filter" => repository.Filter(repository.Query(), ids),
+                "LINQ Contains" => repository.Query().Where(item => ids.Contains(item.ID)),
+                "no list" => repository.Query(),
+                _ => throw new ArgumentException(filter),
+            };
+
+            Assert.AreEqual(records.Count, query.ToList().Count);
+            string sql = entityFrameworkLog.Single();
+            Assert.IsFalse(sql.Contains("RECOMPILE", StringComparison.OrdinalIgnoreCase), sql);
+        }
+
+        /// <summary>
+        /// Executes the query, and returns the row count of the ID list's temporary table that SQL Server used when it created the query plan.
+        /// </summary>
+        /// <remarks>
+        /// It reads the table's cardinality instead of the operator's estimated rows, because a plan that looks up
+        /// each ID in the list estimates one row for each look-up, for a list of any size.
+        /// </remarks>
+        private static double ReadIdListSizeFromQueryPlan(IUnitOfWorkScope scope, string sql)
+        {
+            var sqlExecuter = scope.Resolve<ISqlExecuter>();
+            var transaction = scope.Resolve<IPersistenceTransaction>();
+            var plans = new List<string>();
+
+            // The option is set in a separate command, because SQL Server reuses a query plan only for the same command text.
+            sqlExecuter.ExecuteSql("SET STATISTICS XML ON;");
+            using (var command = transaction.Connection.CreateCommand())
+            {
+                command.Transaction = transaction.Transaction;
+                command.CommandText = sql;
+                using var reader = command.ExecuteReader();
+                do
+                {
+                    bool isPlan = reader.GetName(0).Contains("XML Showplan", StringComparison.Ordinal);
+                    while (reader.Read())
+                        if (isPlan)
+                            plans.Add((string)reader.GetValue(0));
+                } while (reader.NextResult());
+            }
+            sqlExecuter.ExecuteSql("SET STATISTICS XML OFF;");
+
+            return XDocument.Parse(plans.Single())
+                .Descendants()
+                .Where(element => element.Name.LocalName == "RelOp" && element.Elements().Elements().Any(IsIdListTable))
+                .Select(operation => (double)operation.Attribute("TableCardinality"))
+                .Distinct()
+                .Single();
+        }
+
+        private static bool IsIdListTable(XElement element) =>
+            element.Name.LocalName == "Object"
+            && element.Attribute("Table")?.Value.StartsWith("[" + IdListTable, StringComparison.Ordinal) == true;
+
+        [TestMethod]
         public void IdListTableOutlivesItsCreateCommand()
         {
-            using var scope = TestScope.Create();
+            var sqlLog = new SqlExecuterLog();
+            using var scope = TestScope.Create(builder => builder.ConfigureSqlExecuterMonitor(sqlLog));
             var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
             var ids = CreateTest10SimpleRecords(LargeIdListSize).Select(record => record.ID).ToList();
 
             Assert.AreEqual(0, repository.Filter(repository.Query(), ids).Count());
             Assert.AreEqual(0, repository.Filter(repository.Query(), ids).Count());
 
-            Assert.AreEqual($"rows {2 * ids.Count}, lists 2", SummarizeIdListTable(scope));
+            Assert.AreEqual($"{ids.Count}, {ids.Count}", SummarizeIdListTables(scope, sqlLog));
         }
 
         [TestMethod]
@@ -479,13 +742,15 @@ namespace CommonConcepts.Test
             var ids = CreateTest10SimpleRecords(LargeIdListSize).Select(record => record.ID).ToList();
 
             // The first scope is committed, so its connection returns to the pool with the temporary table, and the next scope reuses it.
+            // The next scope creates a table with the same name, so it would fail if the first one was not removed.
             var sessionIds = new List<short>();
             foreach (bool commit in new[] { true, false })
             {
-                using var scope = TestScope.Create();
+                var sqlLog = new SqlExecuterLog();
+                using var scope = TestScope.Create(builder => builder.ConfigureSqlExecuterMonitor(sqlLog));
                 var repository = scope.Resolve<Common.DomRepository>().Test10.Simple;
                 Assert.AreEqual(0, repository.Filter(repository.Query(), ids).Count());
-                Assert.AreEqual($"rows {ids.Count}, lists 1", SummarizeIdListTable(scope));
+                Assert.AreEqual($"{ids.Count}", SummarizeIdListTables(scope, sqlLog));
                 sessionIds.Add(ReadSessionId(scope));
                 if (commit)
                     scope.CommitAndClose();
@@ -521,7 +786,10 @@ namespace CommonConcepts.Test
         [DataRow("NotIn", false, false)]
         public void LargeNullableIdListResults(string operation, bool listContainsNull, bool useDatabaseNullSemantics)
         {
-            using var scope = TestScope.Create(builder => builder.ConfigureUseDatabaseNullSemantics(useDatabaseNullSemantics));
+            var sqlLog = new SqlExecuterLog();
+            using var scope = TestScope.Create(builder => builder
+                .ConfigureUseDatabaseNullSemantics(useDatabaseNullSemantics)
+                .ConfigureSqlExecuterMonitor(sqlLog));
             var repository = scope.Resolve<Common.DomRepository>().TestReference;
             scope.Resolve<ISqlExecuter>().ExecuteSql("DELETE FROM TestReference.Child; DELETE FROM TestReference.Parent;");
 
@@ -544,7 +812,7 @@ namespace CommonConcepts.Test
                 .Select(child => child.Name);
             var actual = repository.Child.Query(new FilterCriteria(nameof(TestReference.Child.ParentID), operation, parentIds)).Select(child => child.Name).ToList();
             Assert.AreEqual(TestUtility.DumpSorted(expected), TestUtility.DumpSorted(actual));
-            Assert.AreEqual($"rows {parentIds.Distinct().Count()}, lists 1", SummarizeIdListTable(scope));
+            Assert.AreEqual($"{parentIds.Distinct().Count()}", SummarizeIdListTables(scope, sqlLog));
         }
 
         /// <summary>
@@ -557,24 +825,30 @@ namespace CommonConcepts.Test
             : list.Contains(null) ? null
             : false;
 
-        private static short ReadSessionId(IUnitOfWorkScope scope)
+        private static short ReadSessionId(IUnitOfWorkScope scope) => (short)ReadValue(scope, "SELECT @@SPID");
+
+        /// <summary>
+        /// Returns the row count of each temporary table with an ID list from the SQL log, in the order of creation, for example "200, 300".
+        /// </summary>
+        private static string SummarizeIdListTables(IUnitOfWorkScope scope, SqlExecuterLog sqlLog) =>
+            string.Join(", ", FindIdListTables(sqlLog)
+                .Select(table => ReadValue(scope, $"SELECT COUNT(*) FROM {table}")));
+
+        private static object ReadValue(IUnitOfWorkScope scope, string sql)
         {
-            short sessionId = 0;
-            scope.Resolve<ISqlExecuter>().ExecuteReader("SELECT @@SPID", reader => sessionId = reader.GetInt16(0));
-            return sessionId;
+            object value = null;
+            scope.Resolve<ISqlExecuter>().ExecuteReader(sql, reader => value = reader.GetValue(0));
+            return value;
         }
 
         /// <summary>
-        /// Returns the row count and the list count of the temporary table #RhetosIdList on the scope's connection.
+        /// Returns the names of the temporary tables where EF Core on SQL Server inserted the large ID lists, in the order of creation.
         /// </summary>
-        private static string SummarizeIdListTable(IUnitOfWorkScope scope)
-        {
-            string summary = null;
-            scope.Resolve<ISqlExecuter>().ExecuteReader(
-                $"SELECT COUNT(*), COUNT(DISTINCT Handle) FROM {IdListTable}",
-                reader => summary = $"rows {reader.GetInt32(0)}, lists {reader.GetInt32(1)}");
-            return summary;
-        }
+        internal static List<string> FindIdListTables(SqlExecuterLog sqlLog) =>
+            sqlLog.Select(sql => Regex.Match(sql, $@"CREATE TABLE (?<table>{IdListTable}\w*)"))
+                .Where(match => match.Success)
+                .Select(match => match.Groups["table"].Value)
+                .ToList();
 #endif
     }
 }

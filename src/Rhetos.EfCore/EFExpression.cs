@@ -109,7 +109,8 @@ namespace Rhetos.Dom.DefaultConcepts
                 : predicate;
 
         // Measured on SQL Server: below this count, EF Core's default translation (one parameter per ID) is faster on warm queries.
-        // From this count, one collection parameter, or the temporary table in Rhetos.MsSql, is faster, and avoids a separate SQL query plan for each padded list size.
+        // From this count, one collection parameter is faster, and avoids a separate SQL query plan for each padded list size.
+        // The temporary table in Rhetos.MsSql uses the same count: with 500 instead, a save of 240 records was slower, because of the time to send the parameters.
         private const int MinIdCountForCollectionParameter = 200;
 
         private sealed class LargeIdListContainsVisitor(

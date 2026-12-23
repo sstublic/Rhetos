@@ -42,6 +42,7 @@ namespace Rhetos.MsSql
                     {EntityFrameworkContextSqlServerOptionsTag}
                     configureSqlServerOptions?.Invoke(sqlServerOptions);
                 }});
+                optionsBuilder.AddInterceptors(new {typeof(MsSqlIdListInterceptor).FullName}());
                 ",
                 DbContextCodeGenerator.EntityFrameworkContextOptionsBuilderTag);
 

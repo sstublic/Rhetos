@@ -28,56 +28,43 @@ using System.Text.Json;
 namespace Rhetos.Dom.DefaultConcepts
 {
     /// <summary>
-    /// The temporary table #RhetosIdList on the current database connection, that holds the lists of IDs used in queries.
-    /// Each list is identified by its handle. The rows are not deleted; SQL Server removes the table
-    /// when the connection is closed or reused from the connection pool.
+    /// Temporary tables on the current database connection, one for each list of IDs used in queries.
+    /// The tables are not dropped; SQL Server removes them when the transaction is rolled back,
+    /// or the connection is closed or reused from the connection pool.
     /// </summary>
     public class MsSqlIdListTable
     {
-        private const string TableName = "#RhetosIdList";
+        public const string TableNamePrefix = "#RhetosIdList";
 
         // The command has no parameters, so it is not executed in sp_executesql, and the temporary table outlives the command.
         // A list may contain null, so the key is a unique index instead of a primary key.
         // Do not add a named constraint: it would block other sessions from creating their table until the transaction ends.
-        private const string CreateTableSql = $"CREATE TABLE {TableName} (Handle uniqueidentifier NOT NULL, Value uniqueidentifier NULL, INDEX IX_RhetosIdList UNIQUE CLUSTERED (Handle, Value));";
-
-        private const string InsertIdsSql = $"INSERT INTO {TableName} (Handle, Value) SELECT {{0}}, value FROM OPENJSON({{1}}) WITH (value uniqueidentifier '$');";
-
-        // EF Core reads a query of a scalar type from the column named 'Value'.
-        private const string QueryIdsSql = $"SELECT Value FROM {TableName} WHERE Handle = {{0}}";
+        private const string TableDefinition = "(Value uniqueidentifier NULL, INDEX IX_RhetosIdList UNIQUE CLUSTERED (Value));";
 
         private readonly ISqlExecuter _sqlExecuter;
         private readonly DbContext _dbContext;
+        private int _tableCount;
 
-        /// <summary>
-        /// Creates the temporary table on the connection of <paramref name="sqlExecuter"/>, which is the connection of <paramref name="dbContext"/>.
-        /// </summary>
         public MsSqlIdListTable(ISqlExecuter sqlExecuter, DbContext dbContext)
         {
             _sqlExecuter = sqlExecuter;
             _dbContext = dbContext;
-            _sqlExecuter.ExecuteSql(CreateTableSql);
         }
 
         /// <summary>
-        /// Inserts the distinct IDs, and null if the list contains it, into the table as a new list, and returns the list's handle for <see cref="QueryIds"/>.
+        /// Inserts the distinct IDs, and null if the list contains it, into a new table,
+        /// and returns the EF Core query that reads them, for composing into other queries of the same <see cref="DbContext"/>.
         /// </summary>
-        public Guid InsertIds(IEnumerable<Guid?> ids)
+        public IQueryable<Guid?> InsertIds(IEnumerable<Guid?> ids)
         {
-            var handle = Guid.NewGuid();
+            // The names repeat on other connections, so EF Core and Query Store see the same queries again.
+            string table = $"{TableNamePrefix}{++_tableCount}";
+            _sqlExecuter.ExecuteSql($"CREATE TABLE {table} {TableDefinition}");
             _sqlExecuter.ExecuteSqlRaw(
-                InsertIdsSql,
-                [
-                    new SqlParameter("@handle", SqlDbType.UniqueIdentifier) { Value = handle },
-                    new SqlParameter("@ids", SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(ids.Distinct()) },
-                ]);
-            return handle;
+                $"INSERT INTO {table} (Value) SELECT value FROM OPENJSON({{0}}) WITH (value uniqueidentifier '$');",
+                [new SqlParameter("@ids", SqlDbType.NVarChar, -1) { Value = JsonSerializer.Serialize(ids.Distinct()) }]);
+            string queryIdsSql = $"SELECT Value FROM {table}"; // EF Core reads a query of a scalar type from the column named 'Value'.
+            return _dbContext.Database.SqlQueryRaw<Guid?>(queryIdsSql);
         }
-
-        /// <summary>
-        /// Returns the EF Core query that reads the IDs of the list with the given handle, for composing into other queries of the same <see cref="DbContext"/>.
-        /// The handle is a query parameter.
-        /// </summary>
-        public IQueryable<Guid?> QueryIds(Guid handle) => _dbContext.Database.SqlQueryRaw<Guid?>(QueryIdsSql, handle);
     }
 }

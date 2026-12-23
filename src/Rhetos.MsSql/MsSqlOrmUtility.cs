@@ -26,9 +26,9 @@ using System.Reflection;
 namespace Rhetos.Dom.DefaultConcepts
 {
     /// <summary>
-    /// EF Core on SQL Server: a list of 200 or more IDs in a query is inserted into the temporary table <see cref="MsSqlIdListTable"/>,
+    /// EF Core on SQL Server: a list of 200 or more IDs in a query is inserted into a temporary table of its own (<see cref="MsSqlIdListTable"/>),
     /// and the query filters by a subquery on that table, so SQL Server can look up each ID by the table's key.
-    /// A query plan may be reused for lists of other sizes.
+    /// SQL Server creates a query plan for the size of each list (<see cref="MsSqlIdListInterceptor"/>).
     /// </summary>
     public class MsSqlOrmUtility : EfCoreOrmUtility
     {
@@ -40,15 +40,14 @@ namespace Rhetos.Dom.DefaultConcepts
         }
 
         /// <summary>
-        /// Inserts the list into the temporary table, and returns the 'contains' operation on a subquery that reads the list from the table.
+        /// Inserts the list into a temporary table, and returns the 'contains' operation on a subquery that reads the list from the table.
         /// If the list contains null, the table contains it too, so EF Core applies the configured null semantics to it.
         /// </summary>
         protected override Expression SendLargeIdListToDatabase(MethodCallExpression contains, Expression list, ICollection ids, Expression id)
         {
-            Guid handle = _idListTable.Value.InsertIds(ids.Cast<Guid?>());
             return Expression.Call(
                 QueryableContainsMethod,
-                _idListTable.Value.QueryIds(handle).Expression,
+                _idListTable.Value.InsertIds(ids.Cast<Guid?>()).Expression,
                 Expression.Convert(id, typeof(Guid?)));
         }
 

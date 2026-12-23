@@ -74,7 +74,7 @@ namespace Rhetos.Dom.DefaultConcepts
 
         /// <summary>
         /// Optimized alternative to LINQ operation: <c>query.Where(item => ids.Contains(memberSelector))</c>.
-        /// The same optimization is applied by <see cref="OptimizeContains(Expression)"/> method, with a different syntax.
+        /// The same optimization is applied by <see cref="OptimizeContains(IQueryable, Expression)"/> method, with a different syntax.
         /// On EF Core with SQL Server, this method inserts a list of 200 or more IDs into a temporary table
         /// of the current database connection, and the returned query reads the list from that table:
         /// the list's values are copied when this method is called, so later changes of the list are not seen by the query.
