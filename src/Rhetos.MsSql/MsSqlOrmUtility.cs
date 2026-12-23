@@ -17,42 +17,50 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+using Microsoft.Data.SqlClient.Server;
+using Microsoft.EntityFrameworkCore;
 using System;
-using System.Collections;
+using System.Collections.Generic;
+using System.Data;
 using System.Linq;
-using System.Linq.Expressions;
-using System.Reflection;
 
 namespace Rhetos.Dom.DefaultConcepts
 {
     /// <summary>
-    /// EF Core on SQL Server: a list of 200 or more IDs in a query is inserted into a temporary table of its own (<see cref="MsSqlIdListTable"/>),
-    /// and the query filters by a subquery on that table, so SQL Server can look up each ID by the table's key.
-    /// SQL Server creates a query plan for the size of each list (<see cref="MsSqlIdListInterceptor"/>).
+    /// EF Core on SQL Server: a query that filters by 200 or more IDs reads them from a table-valued parameter,
+    /// so SQL Server can look up each ID by the key of the table type.
+    /// SQL Server knows the size of the list because of the option that is added by <see cref="MsSqlIdListInterceptor"/>.
     /// </summary>
     public class MsSqlOrmUtility : EfCoreOrmUtility
     {
-        private readonly Lazy<MsSqlIdListTable> _idListTable;
-
-        public MsSqlOrmUtility(Lazy<MsSqlIdListTable> idListTable)
-        {
-            _idListTable = idListTable;
-        }
-
         /// <summary>
-        /// Inserts the list into a temporary table, and returns the 'contains' operation on a subquery that reads the list from the table.
-        /// If the list contains null, the table contains it too, so EF Core applies the configured null semantics to it.
+        /// The table type in the database, created by the DSL script IdList.rhe in this package.
         /// </summary>
-        protected override Expression SendLargeIdListToDatabase(MethodCallExpression contains, Expression list, ICollection ids, Expression id)
+        internal const string IdListTypeName = "Common.IdList";
+
+        private readonly Lazy<DbContext> _dbContext;
+
+        public MsSqlOrmUtility(Lazy<DbContext> dbContext)
         {
-            return Expression.Call(
-                QueryableContainsMethod,
-                _idListTable.Value.InsertIds(ids.Cast<Guid?>()).Expression,
-                Expression.Convert(id, typeof(Guid?)));
+            _dbContext = dbContext;
         }
 
-        private static readonly MethodInfo QueryableContainsMethod = typeof(Queryable).GetMethods()
-            .Single(method => method.Name == nameof(Queryable.Contains) && method.GetParameters().Length == 2)
-            .MakeGenericMethod(typeof(Guid?));
+        /// <inheritdoc/>
+        protected override IQueryable<TId> CreateIdListQuery<TId>(List<TId> ids) =>
+            _dbContext.Value.Database.SqlQueryRaw<TId>(
+                "SELECT Value FROM {0}", // EF Core reads a query of a scalar type from the column named 'Value'.
+                new SqlParameter("RhetosIdList", SqlDbType.Structured) { TypeName = IdListTypeName, Value = CreateRecords(ids) });
+
+        // The records are read on each execution of a command, and by each command of a split query, so each enumeration must return all IDs.
+        // SqlClient sends each record before it reads the next one, so one instance is enough.
+        private static IEnumerable<SqlDataRecord> CreateRecords<TId>(List<TId> ids)
+        {
+            var record = new SqlDataRecord(new SqlMetaData("Value", SqlDbType.UniqueIdentifier));
+            foreach (TId id in ids)
+            {
+                record.SetValue(0, (object)id ?? DBNull.Value);
+                yield return record;
+            }
+        }
     }
 }

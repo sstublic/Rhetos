@@ -18,7 +18,7 @@
 */
 
 using Autofac.Core;
-using System.Collections;
+using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -43,21 +43,20 @@ namespace Rhetos.Dom.DefaultConcepts
         public MethodInfo StartsWithCaseInsensitiveMethod => typeof(DatabaseExtensionFunctions).GetMethod("StartsWithCaseInsensitive");
         public Expression OptimizeContains(Expression expressionToOptimize) => EFExpression.OptimizeContains(expressionToOptimize);
         public Expression<Func<T, bool>> OptimizeContains<T>(Expression<Func<T, bool>> expressionToOptimize) => EFExpression.OptimizeContains(expressionToOptimize);
-        public Expression OptimizeContains(IQueryable query, Expression predicate) => EFExpression.OptimizeContains(query, predicate, SendLargeIdListToDatabase);
-        public IQueryable<T> WhereContains<T>(IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) => EFExpression.WhereContains(query, ids, memberSelector, SendLargeIdListToDatabase);
+        public Expression OptimizeContains(IQueryable query, Expression predicate) => EFExpression.OptimizeContains(query, predicate, this);
+        public IQueryable<T> WhereContains<T>(IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) => EFExpression.WhereContains(query, ids, memberSelector, this);
+        public int LoadByIdsBatchSize => int.MaxValue;
 
         /// <summary>
-        /// Returns the replacement of a 'contains' operation on a list of 200 or more IDs (Guid or nullable Guid elements) in an EF Core query,
-        /// that reads the list on the database side.
-        /// The default implementation sends the list as one collection parameter (SQL Server: a JSON parameter with OPENJSON, PostgreSQL: an array parameter).
-        /// A database provider may override it to write the list to the database before the query is executed.
+        /// Returns the query of the given IDs, for an EF Core query that filters by 200 or more distinct IDs (Guid or nullable Guid elements).
+        /// It is called when the filtered query is executed, on each execution, and EF Core adds the returned query to the SQL as a subquery.
+        /// The default implementation sends the list as one collection parameter (PostgreSQL: an array parameter, SQL Server: a JSON parameter with OPENJSON).
         /// </summary>
-        /// <param name="contains">The 'contains' operation, <c>Enumerable.Contains(list, id)</c> or <c>list.Contains(id)</c>.</param>
-        /// <param name="list">The list expression, a captured variable.</param>
-        /// <param name="ids">The list's value.</param>
-        /// <param name="id">The ID expression.</param>
-        protected virtual Expression SendLargeIdListToDatabase(MethodCallExpression contains, Expression list, ICollection ids, Expression id) =>
-            EFExpression.CreateCollectionParameterContains(contains, list, ids, id);
+        protected internal virtual IQueryable<TId> CreateIdListQuery<TId>(List<TId> ids)
+        {
+            Expression<Func<IQueryable<TId>>> idList = () => EF.Parameter(ids).AsQueryable();
+            return new EnumerableQuery<TId>(idList.Body);
+        }
 
         public Expression CreateContainsItemsExpression<TItems>(TItems items)
         {

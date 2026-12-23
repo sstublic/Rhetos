@@ -1,0 +1,8 @@
+﻿Module Common
+{
+    // Type of the SQL parameter with a list of IDs, see the MsSqlOrmUtility class.
+    // A list may contain null, so the key is a unique index instead of a primary key.
+    SqlObject IdList
+        "CREATE TYPE Common.IdList AS TABLE (Value uniqueidentifier NULL, INDEX IX_IdList UNIQUE CLUSTERED (Value))"
+        "DROP TYPE Common.IdList";
+}

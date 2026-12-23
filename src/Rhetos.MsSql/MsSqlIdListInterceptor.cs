@@ -18,49 +18,24 @@
 */
 
 using Microsoft.EntityFrameworkCore.Diagnostics;
-using System;
 using System.Data.Common;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Linq;
 
 namespace Rhetos.Dom.DefaultConcepts
 {
     /// <summary>
-    /// SQL Server creates a new query plan for each query that reads a list of IDs from <see cref="MsSqlIdListTable"/>.
-    /// Without it, SQL Server would reuse the plan of an earlier query with the same text on the same connection,
-    /// that was made for the size of an earlier list.
+    /// Adds <c>OPTION (RECOMPILE)</c> to each EF Core command that reads a list of IDs from a table-valued parameter, see <see cref="MsSqlOrmUtility"/>.
+    /// Without the option, SQL Server would reuse the query plan that was made for the size of an earlier list.
     /// </summary>
     public class MsSqlIdListInterceptor : DbCommandInterceptor
     {
-        public override InterceptionResult<DbDataReader> ReaderExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result)
+        /// <inheritdoc/>
+        public override DbCommand CommandInitialized(CommandEndEventData eventData, DbCommand result)
         {
-            AddRecompileOption(command);
+            if (result.Parameters.Cast<SqlParameter>().Any(parameter => parameter.TypeName == MsSqlOrmUtility.IdListTypeName))
+                result.CommandText += "\nOPTION (RECOMPILE)";
+
             return result;
-        }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            AddRecompileOption(command);
-            return new(result);
-        }
-
-        // ExecuteUpdate and ExecuteDelete.
-        public override InterceptionResult<int> NonQueryExecuting(DbCommand command, CommandEventData eventData, InterceptionResult<int> result)
-        {
-            AddRecompileOption(command);
-            return result;
-        }
-
-        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
-        {
-            AddRecompileOption(command);
-            return new(result);
-        }
-
-        private static void AddRecompileOption(DbCommand command)
-        {
-            if (command.CommandText.Contains(MsSqlIdListTable.TableNamePrefix, StringComparison.Ordinal))
-                command.CommandText += "\nOPTION (RECOMPILE)";
         }
     }
 }

@@ -18,28 +18,25 @@
 */
 
 using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlClient.Server;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Rhetos.CommonConcepts.Test.Mocks;
 using Rhetos.CommonConcepts.Test.Tools;
 using Rhetos.Dom.DefaultConcepts;
-using Rhetos.Utilities;
 using System;
 using System.Collections.Generic;
-using System.Data.Common;
 using System.Linq;
 using System.Linq.Expressions;
-using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Rhetos.CommonConcepts.Test
 {
     /// <summary>
     /// SQL Server implementation of <see cref="IOrmUtility.WhereContains"/> and <see cref="IOrmUtility.OptimizeContains(IQueryable, Expression)"/>,
-    /// with the temporary tables of <see cref="MsSqlIdListTable"/>. The queries are translated to SQL without connecting to the database,
-    /// and the SQL commands of the tables are recorded instead of executed.
+    /// with the table-valued parameters that are created by <see cref="MsSqlOrmUtility"/>, and the option that is added by <see cref="MsSqlIdListInterceptor"/>.
+    /// The SQL commands are created without connecting to the database.
     /// </summary>
     [TestClass]
     public class MsSqlContainsOptimizationTest
@@ -48,12 +45,11 @@ namespace Rhetos.CommonConcepts.Test
         public void WhereContainsSmallList()
         {
             var test = new IdListFixture();
-            var ids = CreateIds(199);
 
-            string sql = test.OrmUtility.WhereContains(test.DbContext.Items, ids, item => item.ID).ToQueryString();
+            var command = CreateCommand(test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(199), item => item.ID));
 
-            Assert.AreEqual("IN, parameters: 200", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("", test.SqlExecuter.Report());
+            Assert.AreEqual(command.EfCoreText, command.Text);
+            Assert.AreEqual(200, command.Parameters.Count); // EF Core default translation: one parameter per ID, padded to a multiple of 50 in this range.
         }
 
         [TestMethod]
@@ -62,14 +58,25 @@ namespace Rhetos.CommonConcepts.Test
             var test = new IdListFixture();
             var ids = CreateIds(200);
 
-            string sql = test.OrmUtility.WhereContains(test.DbContext.Items, ids, item => item.ID).ToQueryString();
+            var command = CreateCommand(test.OrmUtility.WhereContains(test.DbContext.Items, ids, item => item.ID));
 
-            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
-            Assert.AreEqual("@ids NVarChar size -1", test.SqlExecuter.ReportInsertParameterTypes()); // Size -1 is nvarchar(max), for a list of any size.
-            CollectionAssert.AreEqual(test.SqlExecuter.CreatedTables(), test.SqlExecuter.InsertedTables());
-            CollectionAssert.AreEqual(test.SqlExecuter.InsertedTables(), ReadIdListTables(sql), sql);
-            CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), test.SqlExecuter.InsertedIds().Single());
+            string expectedText =
+                """
+                SELECT [i].[ID], [i].[Name], [i].[ParentID]
+                FROM [Items] AS [i]
+                WHERE [i].[ID] IN (
+                    SELECT [s].[Value]
+                    FROM (
+                        SELECT Value FROM @RhetosIdList
+                    ) AS [s]
+                )
+                OPTION (RECOMPILE)
+                """;
+            Assert.AreEqual(expectedText.ReplaceLineEndings(), command.Text.ReplaceLineEndings());
+            var parameter = command.Parameters.Single();
+            Assert.AreEqual("RhetosIdList Structured Common.IdList", $"{parameter.ParameterName} {parameter.SqlDbType} {parameter.TypeName}");
+            CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), ReadIds(parameter));
+            CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), ReadIds(parameter), "The command may be executed again.");
         }
 
         [TestMethod]
@@ -77,54 +84,64 @@ namespace Rhetos.CommonConcepts.Test
         {
             var test = new IdListFixture();
 
-            string sql1 = test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(200), item => item.ID).ToQueryString();
-            string sql2 = test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(300), item => item.ID).ToQueryString();
+            var command1 = CreateCommand(test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(200), item => item.ID));
+            var command2 = CreateCommand(test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(300), item => item.ID));
 
-            Assert.AreEqual(
-                "CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1; CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1",
-                test.SqlExecuter.Report());
-            var tables = test.SqlExecuter.InsertedTables();
-            Assert.AreEqual(2, tables.Distinct().Count());
-            CollectionAssert.AreEqual(test.SqlExecuter.CreatedTables(), tables);
-            CollectionAssert.AreEqual(tables, ReadIdListTables(sql1).Concat(ReadIdListTables(sql2)).ToList());
-            Assert.AreEqual(ReplaceGeneratedTableNames(sql1), ReplaceGeneratedTableNames(sql2), "The same SQL text for any list, except the table name.");
+            Assert.AreEqual(command1.Text, command2.Text, "The same SQL text for any list.");
+            Assert.AreEqual("200, 300", $"{ReadIds(command1.Parameters.Single()).Count}, {ReadIds(command2.Parameters.Single()).Count}");
+        }
+
+        [TestMethod]
+        public void LargeListQueryIsCompiledOnce()
+        {
+            var test = new IdListFixture();
+            // The tag separates this query from the same queries of other tests, in EF Core's shared cache of compiled queries.
+            var query = test.DbContext.Items.TagWith(nameof(LargeListQueryIsCompiledOnce));
+
+            foreach (int idCount in new[] { 200, 201, 300, 5000 })
+                CreateCommand(test.OrmUtility.WhereContains(query, CreateIds(idCount), item => item.ID));
+
+            Assert.AreEqual(1, test.DbContext.QueryCompilations.Count, string.Join(Environment.NewLine, test.DbContext.QueryCompilations));
         }
 
         [TestMethod]
         public void LargeListsInOnePredicate()
         {
             var test = new IdListFixture();
+            var ids = CreateIds(200);
+            var parentIds = CreateIds(200);
             var predicate = test.CreateGenericFilterPredicate(
-                new PropertyFilter { Property = nameof(Item.ID), Operation = "In", Value = CreateIds(200) },
-                new PropertyFilter { Property = nameof(Item.ParentID), Operation = "In", Value = CreateIds(200) });
+                new PropertyFilter { Property = nameof(Item.ID), Operation = "In", Value = ids },
+                new PropertyFilter { Property = nameof(Item.ParentID), Operation = "In", Value = parentIds });
 
-            string sql = test.DbContext.Items.Where((Expression<Func<Item, bool>>)test.OrmUtility.OptimizeContains(test.DbContext.Items, predicate)).ToQueryString();
+            var command = CreateCommand(test.DbContext.Items.Where((Expression<Func<Item, bool>>)test.OrmUtility.OptimizeContains(test.DbContext.Items, predicate)));
 
-            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
+            Assert.AreEqual(CreateExpectedText(command), command.Text);
             Assert.AreEqual(
-                "CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1; CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1",
-                test.SqlExecuter.Report());
-            Assert.AreEqual(2, test.SqlExecuter.InsertedTables().Distinct().Count());
-            CollectionAssert.AreEqual(test.SqlExecuter.InsertedTables(), ReadIdListTables(sql), sql);
+                "WHERE [i].[ID] IN ( SELECT [s].[Value] FROM ( SELECT Value FROM @RhetosIdList ) AS [s] )"
+                    + " AND [i].[ParentID] IN ( SELECT [s0].[Value] FROM ( SELECT Value FROM @RhetosIdList0 ) AS [s0] )",
+                ReadWhereClause(command.EfCoreText));
+            Assert.AreEqual("RhetosIdList, RhetosIdList0", string.Join(", ", command.Parameters.Select(parameter => parameter.ParameterName)));
+            CollectionAssert.AreEqual(ids.Select(id => (Guid?)id).ToList(), ReadIds(command.Parameters[0]));
+            CollectionAssert.AreEqual(parentIds.Select(id => (Guid?)id).ToList(), ReadIds(command.Parameters[1]));
         }
 
         [TestMethod]
-        [DataRow("In", true, "WHERE [i].[ParentID] IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList ) AS [s] )")]
-        [DataRow("NotIn", true, "WHERE [i].[ParentID] NOT IN ( SELECT [s].[Value] FROM ( SELECT Value FROM #RhetosIdList ) AS [s] )")]
+        [DataRow("In", true, "WHERE [i].[ParentID] IN ( SELECT [s].[Value] FROM ( SELECT Value FROM @RhetosIdList ) AS [s] )")]
+        [DataRow("NotIn", true, "WHERE [i].[ParentID] NOT IN ( SELECT [s].[Value] FROM ( SELECT Value FROM @RhetosIdList ) AS [s] )")]
         // With EF Core's null semantics (not the database null semantics), a nullable ID is compared in EXISTS.
-        [DataRow("In", false, "WHERE EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
-        [DataRow("NotIn", false, "WHERE NOT EXISTS ( SELECT 1 FROM ( SELECT Value FROM #RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
+        [DataRow("In", false, "WHERE EXISTS ( SELECT 1 FROM ( SELECT Value FROM @RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
+        [DataRow("NotIn", false, "WHERE NOT EXISTS ( SELECT 1 FROM ( SELECT Value FROM @RhetosIdList ) AS [s] WHERE [s].[Value] = [i].[ParentID] OR ([s].[Value] IS NULL AND [i].[ParentID] IS NULL))")]
         public void GenericInFilterWithDuplicates(string operation, bool useRelationalNulls, string expectedWhere)
         {
             var test = new IdListFixture(useRelationalNulls);
             var distinctIds = CreateIds(200).Select(id => (Guid?)id).ToList();
             var idsWithDuplicates = distinctIds.Concat(distinctIds.Take(10)).ToList();
 
-            string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithDuplicates)).ToQueryString();
+            var command = CreateCommand(test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithDuplicates)));
 
-            Assert.AreEqual(expectedWhere, ReadWhereClause(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
-            CollectionAssert.AreEqual(distinctIds, test.SqlExecuter.InsertedIds().Single());
+            Assert.AreEqual(expectedWhere, ReadWhereClause(command.EfCoreText), command.EfCoreText);
+            CollectionAssert.AreEqual(distinctIds, ReadIds(command.Parameters.Single()));
         }
 
         [TestMethod]
@@ -137,11 +154,58 @@ namespace Rhetos.CommonConcepts.Test
             var test = new IdListFixture(useRelationalNulls);
             var idsWithNull = CreateIds(200).Select(id => (Guid?)id).Append(null).ToList();
 
-            string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithNull)).ToQueryString();
+            var command = CreateCommand(test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.ParentID), operation, idsWithNull)));
 
-            Assert.AreEqual("#RhetosIdList, parameters: 0", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("CREATE TABLE, parameters: 0; INSERT INTO, parameters: 1", test.SqlExecuter.Report());
-            CollectionAssert.AreEqual(idsWithNull, test.SqlExecuter.InsertedIds().Single());
+            Assert.AreEqual(CreateExpectedText(command), command.Text);
+            CollectionAssert.AreEqual(idsWithNull, ReadIds(command.Parameters.Single()));
+        }
+
+        [TestMethod]
+        [DataRow(1, false)]
+        [DataRow(199, false)]
+        [DataRow(200, true)]
+        public void DbContextIsResolvedOnlyWhenLargeListIsRead(int idCount, bool expectedResolved)
+        {
+            var test = new IdListFixture();
+
+            var query = test.OrmUtility.WhereContains(test.DbContext.Items, CreateIds(idCount), item => item.ID);
+
+            Assert.IsFalse(test.IsDbContextResolved, "After creating the query.");
+            CreateCommand(query);
+            Assert.AreEqual(expectedResolved, test.IsDbContextResolved, "After creating the command.");
+        }
+
+        [TestMethod]
+        public void OtherCommandsAreNotChanged()
+        {
+            var items = new IdListFixture().DbContext.Items;
+            var ids = CreateIds(2099); // More than the maximum number of parameters in a SQL Server command.
+
+            var queries = new (string Name, IQueryable Query)[]
+            {
+                ("without parameters", items),
+                ("plain Contains", items.Where(item => ids.Contains(item.ID))),
+                ("EF.Parameter", items.Where(item => EF.Parameter(ids).Contains(item.ID))),
+            };
+
+            var changedQueries = queries
+                .Select(query => (query.Name, Command: CreateCommand(query.Query)))
+                .Where(query => query.Command.Text != query.Command.EfCoreText)
+                .Select(query => query.Name);
+            Assert.AreEqual("", string.Join(", ", changedQueries));
+        }
+
+        [TestMethod]
+        public void LargeListNextToTheSameParameterNameInApplicationQuery()
+        {
+            var test = new IdListFixture();
+            string RhetosIdList = "a"; // EF Core names the parameter by the variable.
+            var query = test.DbContext.Items.Where(item => item.Name == RhetosIdList);
+
+            var command = CreateCommand(test.OrmUtility.WhereContains(query, CreateIds(200), item => item.ID));
+
+            Assert.AreEqual("@RhetosIdList, RhetosIdList0", string.Join(", ", command.Parameters.Select(parameter => parameter.ParameterName)));
+            Assert.AreEqual(CreateExpectedText(command), command.Text);
         }
 
         [TestMethod]
@@ -154,7 +218,7 @@ namespace Rhetos.CommonConcepts.Test
             var filtered = test.OrmUtility.WhereContains(items.AsQueryable(), requestedItems.Select(item => item.ID).ToList(), item => item.ID);
 
             CollectionAssert.AreEqual(requestedItems, filtered.ToList());
-            Assert.AreEqual("", test.SqlExecuter.Report());
+            Assert.IsFalse(test.IsDbContextResolved);
         }
 
         [TestMethod]
@@ -163,10 +227,10 @@ namespace Rhetos.CommonConcepts.Test
             var test = new IdListFixture();
             var names = Enumerable.Range(0, 300).Select(index => "name" + index).ToList();
 
-            string sql = test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.Name), "In", names)).ToQueryString();
+            var command = CreateCommand(test.DbContext.Items.Where(test.CreateOptimizedGenericFilterPredicate(nameof(Item.Name), "In", names)));
 
-            Assert.AreEqual("IN, parameters: 300", SummarizeListTranslation(sql), sql);
-            Assert.AreEqual("", test.SqlExecuter.Report());
+            Assert.AreEqual(command.EfCoreText, command.Text);
+            Assert.AreEqual(300, command.Parameters.Count);
         }
 
         public class Item : IEntity
@@ -180,18 +244,21 @@ namespace Rhetos.CommonConcepts.Test
             Enumerable.Range(0, count).Select(_ => Guid.NewGuid()).ToList();
 
         /// <summary>
-        /// The tested <see cref="MsSqlOrmUtility"/> with its <see cref="MsSqlIdListTable"/>, on an offline DbContext and a recording SQL executer.
+        /// The tested <see cref="MsSqlOrmUtility"/>, on an offline DbContext.
         /// </summary>
         private sealed class IdListFixture
         {
-            public RecordingSqlExecuter SqlExecuter { get; } = new();
+            private readonly Lazy<DbContext> _resolvedDbContext;
+
             public SqlServerDbContext DbContext { get; }
             public IOrmUtility OrmUtility { get; }
+            public bool IsDbContextResolved => _resolvedDbContext.IsValueCreated;
 
             public IdListFixture(bool useRelationalNulls = true)
             {
                 DbContext = new SqlServerDbContext(useRelationalNulls);
-                OrmUtility = new MsSqlOrmUtility(new Lazy<MsSqlIdListTable>(() => new MsSqlIdListTable(SqlExecuter, DbContext)));
+                _resolvedDbContext = new Lazy<DbContext>(() => DbContext);
+                OrmUtility = new MsSqlOrmUtility(_resolvedDbContext);
             }
 
             public Expression<Func<Item, bool>> CreateGenericFilterPredicate(params PropertyFilter[] filters) =>
@@ -210,85 +277,47 @@ namespace Rhetos.CommonConcepts.Test
         {
             public DbSet<Item> Items => Set<Item>();
 
+            /// <summary>
+            /// EF Core's log entries, one for each query that was not found in the cache of compiled queries.
+            /// </summary>
+            public List<string> QueryCompilations { get; } = [];
+
             protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
-                optionsBuilder.UseSqlServer("Server=NotConnected", sqlServer => sqlServer.UseRelationalNulls(useRelationalNulls));
+                optionsBuilder
+                    .UseSqlServer("Server=NotConnected", sqlServer => sqlServer.UseRelationalNulls(useRelationalNulls))
+                    .LogTo(QueryCompilations.Add, new[] { CoreEventId.QueryCompilationStarting });
+        }
+
+        /// <param name="EfCoreText">The command text generated by EF Core.</param>
+        /// <param name="Text">The command text after <see cref="MsSqlIdListInterceptor"/>, as it is sent to the database.</param>
+        private sealed record SentCommand(string EfCoreText, string Text, List<SqlParameter> Parameters);
+
+        /// <summary>
+        /// EF Core calls the interceptors only when it executes the command, so the interceptor is called here directly.
+        /// </summary>
+        private static SentCommand CreateCommand(IQueryable query)
+        {
+            using var command = query.CreateDbCommand();
+            string efCoreText = command.CommandText;
+            string text = new MsSqlIdListInterceptor().CommandInitialized(null, command).CommandText;
+            return new SentCommand(efCoreText, text, command.Parameters.Cast<SqlParameter>().ToList());
         }
 
         /// <summary>
-        /// Records the executed SQL commands, without a database.
+        /// The option is added once, for any number of lists, after the text generated by EF Core, which is not changed.
         /// </summary>
-        private sealed class RecordingSqlExecuter : ISqlExecuter
-        {
-            private readonly List<(string Sql, object[] Parameters)> _commands = [];
+        private static string CreateExpectedText(SentCommand command) =>
+            command.EfCoreText + "\nOPTION (RECOMPILE)";
 
-            public int ExecuteSqlRaw(string query, object[] parameters)
-            {
-                _commands.Add((query, parameters));
-                return 0;
-            }
-
-            /// <summary>
-            /// Returns the first two words and the parameter count of each command, for example "INSERT INTO, parameters: 1".
-            /// </summary>
-            public string Report() => string.Join("; ", _commands.Select(command =>
-                $"{string.Join(" ", command.Sql.Split(' ').Take(2))}, parameters: {command.Parameters?.Length ?? 0}"));
-
-            public List<string> CreatedTables() => _commands.Where(command => !IsInsert(command)).SelectMany(command => ReadIdListTables(command.Sql)).ToList();
-
-            public List<string> InsertedTables() => _commands.Where(IsInsert).SelectMany(command => ReadIdListTables(command.Sql)).ToList();
-
-            public List<List<Guid?>> InsertedIds() => _commands
-                .Where(IsInsert)
-                .Select(command => command.Parameters.Cast<SqlParameter>().Single(parameter => parameter.ParameterName == "@ids"))
-                .Select(parameter => JsonSerializer.Deserialize<List<Guid?>>((string)parameter.Value))
-                .ToList();
-
-            /// <summary>
-            /// Returns the database type and size of the insert command's parameters, for example "@ids NVarChar size -1".
-            /// </summary>
-            public string ReportInsertParameterTypes() => string.Join("; ", _commands
-                .Where(IsInsert)
-                .Select(command => string.Join(", ", command.Parameters.Cast<SqlParameter>().Select(parameter => $"{parameter.ParameterName} {parameter.SqlDbType} size {parameter.Size}"))));
-
-            private static bool IsInsert((string Sql, object[] Parameters) command) => command.Sql.StartsWith("INSERT INTO", StringComparison.Ordinal);
-
-            public Task<int> ExecuteSqlRawAsync(string query, object[] parameters, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-            public void ExecuteReaderRaw(string query, object[] parameters, Action<DbDataReader> read) => throw new NotImplementedException();
-            public Task ExecuteReaderRawAsync(string query, object[] parameters, Action<DbDataReader> read, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-            public int GetTransactionInitialState() => throw new NotImplementedException();
-            public string CheckTransactionState(int initialState) => throw new NotImplementedException();
-            public void GetDbLock(IEnumerable<string> resources, bool wait = true) => throw new NotImplementedException();
-            public void ReleaseDbLock(IEnumerable<string> resources) => throw new NotImplementedException();
-        }
-
-        /// <summary>
-        /// Returns how the SQL query sends the list, for example "IN, parameters: 200", "OPENJSON, parameters: 1" or "#RhetosIdList, parameters: 0".
-        /// </summary>
-        private static string SummarizeListTranslation(string sql)
-        {
-            string operation = new[] { "OPENJSON", "#RhetosIdList" }.SingleOrDefault(feature => sql.Contains(feature, StringComparison.Ordinal)) ?? "IN";
-            int parameterCount = Regex.Matches(sql, "^DECLARE ", RegexOptions.Multiline).Count;
-            return $"{operation}, parameters: {parameterCount}";
-        }
-
-        private static List<string> ReadIdListTables(string sql) =>
-            Regex.Matches(sql, @"#RhetosIdList\w*")
-                .Select(match => match.Value)
+        private static List<Guid?> ReadIds(SqlParameter parameter) =>
+            ((IEnumerable<SqlDataRecord>)parameter.Value)
+                .Select(record => record.IsDBNull(0) ? (Guid?)null : record.GetGuid(0))
                 .ToList();
 
         /// <summary>
-        /// Each list has a table with a generated name, for example "#RhetosIdList1". Returns the SQL with "#RhetosIdList" instead.
+        /// Returns the WHERE clause in one line.
         /// </summary>
-        private static string ReplaceGeneratedTableNames(string sql) =>
-            Regex.Replace(sql, @"#RhetosIdList\d+", "#RhetosIdList");
-
-        /// <summary>
-        /// Returns the WHERE clause in one line, without the generated part of the table name.
-        /// </summary>
-        private static string ReadWhereClause(string sql)
-        {
-            string where = sql[sql.IndexOf("WHERE", StringComparison.Ordinal)..];
-            return Regex.Replace(ReplaceGeneratedTableNames(where), @"\s+", " ").Trim();
-        }
+        private static string ReadWhereClause(string sql) =>
+            Regex.Replace(sql[sql.IndexOf("WHERE", StringComparison.Ordinal)..], @"\s+", " ").Trim();
     }
 }

@@ -47,9 +47,8 @@ namespace Rhetos.MsSql
             if (stage.IsRuntime)
             {
                 // CommonConcepts:
+                // It uses the DbContext, so it has the same lifetime.
                 builder.RegisterType<MsSqlOrmUtility>().As<IOrmUtility>().InstancePerLifetimeScope();
-                // It numbers the temporary tables on a database connection, and the connection is owned by the unit-of-work scope.
-                builder.RegisterType<MsSqlIdListTable>().InstancePerMatchingLifetimeScope(UnitOfWorkScope.ScopeName);
             }
 
             base.Load(builder);

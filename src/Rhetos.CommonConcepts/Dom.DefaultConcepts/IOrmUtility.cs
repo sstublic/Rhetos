@@ -52,15 +52,20 @@ namespace Rhetos.Dom.DefaultConcepts
         /// <summary>
         /// Optimizes the 'contains' operations in the predicate for the given query, for example depending on the query provider.
         /// The returned predicate should only be applied to this query.
-        /// On EF Core with SQL Server, this method inserts each list of 200 or more IDs into a temporary table
-        /// of the current database connection, and the returned predicate reads the list from that table:
-        /// the list's values are copied when this method is called, so later changes of the list are not seen by the query.
         /// </summary>
         /// <remarks>
         /// Apply this method when applying the predicate to the query, in addition to <see cref="OptimizeContains(Expression)"/>
         /// that is applied when creating the predicate. The default implementation returns the predicate unchanged.
         /// </remarks>
         Expression OptimizeContains(IQueryable query, Expression predicate) => predicate;
+
+        /// <summary>
+        /// The maximum number of IDs in one query when the records are loaded by IDs. The records for a longer list are loaded by several queries.
+        /// </summary>
+        /// <remarks>
+        /// Entity Framework 6.1.3 LINQ query has O(n^2) time complexity. The batch size of 500 results with optimal total time on the test system.
+        /// </remarks>
+        int LoadByIdsBatchSize => 500;
 
         /// <summary>
         /// Optimizes LINQ expression <c>item => ids.Contains(memberSelector)</c>.
@@ -74,10 +79,7 @@ namespace Rhetos.Dom.DefaultConcepts
 
         /// <summary>
         /// Optimized alternative to LINQ operation: <c>query.Where(item => ids.Contains(memberSelector))</c>.
-        /// The same optimization is applied by <see cref="OptimizeContains(IQueryable, Expression)"/> method, with a different syntax.
-        /// On EF Core with SQL Server, this method inserts a list of 200 or more IDs into a temporary table
-        /// of the current database connection, and the returned query reads the list from that table:
-        /// the list's values are copied when this method is called, so later changes of the list are not seen by the query.
+        /// The same optimization is applied by <see cref="OptimizeContains(Expression)"/> method, with a different syntax.
         /// </summary>
         /// <remarks>
         /// Entity Framework 6.1.3 has performance issues with Contains method: it does not cache the compiled SQL

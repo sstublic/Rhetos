@@ -24,6 +24,7 @@
   <files>
     <file src="Rhetos.MsSql\Readme.md" target="docs" />
     <file src="Rhetos.MsSql\Rhetos.MsSql.props" target="buildTransitive" />
+    <file src="Rhetos.MsSql\DslScripts\**\*" target="DslScripts" />
     <file src="Rhetos.MsSql\bin\Debug\net10.0\Rhetos.MsSql.dll" target="lib\net10.0" />
     <file src="Rhetos.MsSql\bin\Debug\net10.0\Rhetos.MsSql.xml" target="lib\net10.0" />
   </files>

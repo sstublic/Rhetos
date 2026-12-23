@@ -178,14 +178,13 @@ namespace Common
         protected Lazy<Rhetos.Utilities.ISqlExecuter> _sqlExecuter;
         public Rhetos.Utilities.ISqlExecuter SqlExecuter {{ get {{ return _sqlExecuter.Value; }} }}
 
-        protected Lazy<Rhetos.Dom.DefaultConcepts.IOrmUtility> _ormUtility;
-        public Rhetos.Dom.DefaultConcepts.IOrmUtility OrmUtility {{ get {{ return _ormUtility.Value; }} }}
-
         protected Lazy<Rhetos.Security.IAuthorizationManager> _authorizationManager;
         public Rhetos.Security.IAuthorizationManager AuthorizationManager {{ get {{ return _authorizationManager.Value; }} }}
 
         protected Lazy<Rhetos.Dom.DefaultConcepts.GenericRepositories> _genericRepositories;
         public Rhetos.Dom.DefaultConcepts.GenericRepositories GenericRepositories {{ get {{ return _genericRepositories.Value; }} }}
+
+        public Rhetos.Dom.DefaultConcepts.IOrmUtility OrmUtility {{ get {{ return GenericRepositories.OrmUtility; }} }}
 
         public Rhetos.Dom.DefaultConcepts.GenericRepository<TEntity> GenericRepository<TEntity>() where TEntity : class, IEntity
         {{
@@ -221,7 +220,6 @@ namespace Common
             Lazy<Rhetos.Utilities.IUserInfo> userInfo,
             Lazy<Rhetos.Utilities.ISqlUtility> sqlUtility,
             Lazy<Rhetos.Utilities.ISqlExecuter> sqlExecuter,
-            Lazy<Rhetos.Dom.DefaultConcepts.IOrmUtility> ormUtility,
             Lazy<Rhetos.Security.IAuthorizationManager> authorizationManager,
             Lazy<Rhetos.Dom.DefaultConcepts.GenericRepositories> genericRepositories,
             Lazy<Common.DomRepository> repository,
@@ -233,7 +231,6 @@ namespace Common
             _userInfo = userInfo;
             _sqlUtility = sqlUtility;
             _sqlExecuter = sqlExecuter;
-            _ormUtility = ormUtility;
             _authorizationManager = authorizationManager;
             _genericRepositories = genericRepositories;
             _repository = repository;
@@ -356,41 +353,29 @@ namespace Common
     {{
         public TEntity[] Load(IEnumerable<Guid> ids)
         {{
-            var idList = ids as ICollection<Guid> ?? ids.ToList();
-            if (idList.Count == 0)
-                return Array.Empty<TEntity>(); // Some repositories do not allow a query without a filter.
-            return FilterByIds(Query(), idList).GenericToSimple<TEntity>().ToArray();
-        }}
-
-        protected IQueryable<TQueryableEntity> FilterByIds(IQueryable<TQueryableEntity> query, IEnumerable<Guid> ids)
-        {{
             if (!(ids is System.Collections.IList))
                 ids = ids.ToList();
-
-            if (ids.Count() == 1) // EF 6.1.3. does not use parametrized SQL query for Contains() function. The equality comparer is used instead, to reuse cached execution plans.
+            int bufferSize = _executionContext.OrmUtility.LoadByIdsBatchSize;
+            int n = ids.Count();
+            var result = new List<TEntity>(n);
+            for (int start = 0; start < n; start += bufferSize)
             {{
-                Guid id = ids.Single();
-                return query.Where(item => item.ID == id);
-            }}
-            else if (!ids.Any())
-            {{
-                // An interpreted empty query is returned instead of Array.Empty<TQueryableEntity>().AsQueryable(),
-                // because the standard EnumerableQuery would compile the composed query expression to IL code
-                // on each execution, even though there are no records to read.
-                // For example, the generated Save method reads the old values with 'Filter(Query(), ids).Select(...).ToList()',
-                // and the ids list is empty on each save that only inserts or only updates the records.
-                return Rhetos.Dom.DefaultConcepts.QueryableHelper.EmptyInterpreted<TQueryableEntity>();
-            }}
-            else
-            {{
-                // Depending on the ORM provider and the ids count, CreateQueryableFilterIds returns the list of IDs, or an SQL query that selects the ids.
-                var idsQuery = _domRepository.Common.FilterId.CreateQueryableFilterIds(ids);
-
-                if (idsQuery is IList<Guid>)
-                    return _executionContext.OrmUtility.WhereContains(query, idsQuery.ToList(), item => item.ID);
+                Guid[] idBuffer = ids.Skip(start).Take(bufferSize).ToArray();
+                List<TEntity> itemBuffer;
+                if (idBuffer.Length == 1) // EF 6.1.3. does not use parametrized SQL query for Contains() function. The equality comparer is used instead, to reuse cached execution plans.
+                {{
+                    Guid id = idBuffer.Single();
+                    itemBuffer = Query().Where(item => item.ID == id).GenericToSimple<TEntity>().ToList();
+                }}
+                else if(!idBuffer.Any())
+                {{
+                    itemBuffer = new List<TEntity>();  
+                }}
                 else
-                    return query.Where(item => idsQuery.Contains(item.ID));
+                    itemBuffer = _executionContext.OrmUtility.WhereContains(Query(), idBuffer.ToList(), item => item.ID).GenericToSimple<TEntity>().ToList();
+                result.AddRange(itemBuffer);
             }}
+            return result.ToArray();
         }}
 
         public abstract IQueryable<TQueryableEntity> Query();
@@ -427,7 +412,36 @@ namespace Common
             {OrmRepositoryBaseQueryTag}
         }}
 
-        public IQueryable<TQueryableEntity> Filter(IQueryable<TQueryableEntity> query, IEnumerable<Guid> ids) => FilterByIds(query, ids);
+        public IQueryable<TQueryableEntity> Filter(IQueryable<TQueryableEntity> query, IEnumerable<Guid> ids)
+        {{
+            if (!(ids is System.Collections.IList))
+                ids = ids.ToList();
+
+            if (ids.Count() == 1) // EF 6.1.3. does not use parametrized SQL query for Contains() function. The equality comparer is used instead, to reuse cached execution plans.
+            {{
+                Guid id = ids.Single();
+                return query.Where(item => item.ID == id);
+            }}
+            else if (!ids.Any())
+            {{
+                // An interpreted empty query is returned instead of Array.Empty<TQueryableEntity>().AsQueryable(),
+                // because the standard EnumerableQuery would compile the composed query expression to IL code
+                // on each execution, even though there are no records to read.
+                // For example, the generated Save method reads the old values with 'Filter(Query(), ids).Select(...).ToList()',
+                // and the ids list is empty on each save that only inserts or only updates the records.
+                return Rhetos.Dom.DefaultConcepts.QueryableHelper.EmptyInterpreted<TQueryableEntity>();
+            }}
+            else
+            {{
+                // Depending on the ORM provider and the ids count, CreateQueryableFilterIds returns the list of IDs, or an SQL query that selects the ids.
+                var idsQuery = _domRepository.Common.FilterId.CreateQueryableFilterIds(ids);
+
+                if (idsQuery is IList<Guid>)
+                    return _executionContext.OrmUtility.WhereContains(query, idsQuery.ToList(), item => item.ID);
+                else
+                    return query.Where(item => idsQuery.Contains(item.ID));
+            }}
+        }}
 
         {OrmRepositoryBaseMembersTag}
     }}
