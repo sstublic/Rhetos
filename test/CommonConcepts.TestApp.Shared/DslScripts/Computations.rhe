@@ -673,6 +673,124 @@ Module TestComputedFrom
         ChangesOnChangedItems TestComputedFrom.SyncByKeySource 'FilterAll' 'changedItems => new FilterAll()';
     }
     
+    // The records are recomputed by a reference that may be null, so the filter's list of IDs may contain null.
+    Entity SyncByReferenceParent
+    {
+        ShortString Name;
+    }
+
+    Entity SyncByReferenceChild
+    {
+        ShortString Name;
+        Reference Parent TestComputedFrom.SyncByReferenceParent;
+    }
+
+    SqlQueryable SyncByReferenceSource
+        "SELECT
+            c.ID,
+            c.ParentID,
+            c.Name
+        FROM
+            TestComputedFrom.SyncByReferenceChild c"
+    {
+        Reference Parent TestComputedFrom.SyncByReferenceParent;
+        ShortString Name;
+
+        ChangesOnChangedItems TestComputedFrom.SyncByReferenceChild 'FilterCriteria'
+            'changedItems => new FilterCriteria("ParentID", "In", changedItems.Select(item => item.ParentID).Distinct().ToArray())';
+    }
+
+    Persisted SyncByReferenceTarget TestComputedFrom.SyncByReferenceSource
+    {
+        AllProperties;
+        KeepSynchronized;
+    }
+
+    // The filter for the recompute is not evaluated in the formula, it still contains a sequence or a query that depends on the changed items.
+    Entity SyncByMaster
+    {
+        ShortString Name;
+    }
+
+    Entity SyncByMasterDetail
+    {
+        Reference Master TestComputedFrom.SyncByMaster;
+    }
+
+    // This formula has its own entity, because the changed records are loaded once for all formulas on the same entity,
+    // so a formula that reads them would hide an error in a formula that does not read them.
+    Entity SyncByMasterSequenceDetail
+    {
+        Reference Master TestComputedFrom.SyncByMaster;
+    }
+
+    SqlQueryable SyncByMasterSequenceSource
+        "SELECT
+            m.ID,
+            m.Name,
+            NumDetails = (SELECT COUNT(*) FROM TestComputedFrom.SyncByMasterSequenceDetail d WHERE d.MasterID = m.ID)
+        FROM
+            TestComputedFrom.SyncByMaster m"
+    {
+        ShortString Name;
+        Integer NumDetails;
+
+        ChangesOnChangedItems TestComputedFrom.SyncByMasterSequenceDetail 'FilterCriteria'
+            'changedItems => new FilterCriteria("ID", "In", changedItems.Select(item => item.MasterID.Value))';
+    }
+
+    Persisted SyncByMasterSequenceTarget TestComputedFrom.SyncByMasterSequenceSource
+    {
+        AllProperties;
+        KeepSynchronized;
+    }
+
+    SqlQueryable SyncByMasterQuerySource
+        "SELECT
+            m.ID,
+            m.Name,
+            NumDetails = (SELECT COUNT(*) FROM TestComputedFrom.SyncByMasterDetail d WHERE d.MasterID = m.ID)
+        FROM
+            TestComputedFrom.SyncByMaster m"
+    {
+        ShortString Name;
+        Integer NumDetails;
+
+        ChangesOnChangedItems TestComputedFrom.SyncByMasterDetail 'IEnumerable<Guid>'
+            'changedItems => _domRepository.TestComputedFrom.SyncByMaster.Query(changedItems.Select(item => item.MasterID.Value)).Select(master => master.ID)';
+    }
+
+    Persisted SyncByMasterQueryTarget TestComputedFrom.SyncByMasterQuerySource
+    {
+        AllProperties;
+        KeepSynchronized;
+    }
+
+    // The IDs of the masters are a database query on the changed records. The method Query(ids) runs it when the formula is called.
+    SqlQueryable SyncByMasterNestedQuerySource
+        "SELECT
+            m.ID,
+            m.Name,
+            NumDetails = (SELECT COUNT(*) FROM TestComputedFrom.SyncByMasterDetail d WHERE d.MasterID = m.ID)
+        FROM
+            TestComputedFrom.SyncByMaster m"
+    {
+        ShortString Name;
+        Integer NumDetails;
+
+        ChangesOnChangedItems TestComputedFrom.SyncByMasterDetail 'IEnumerable<Guid>'
+            'changedItems => _domRepository.TestComputedFrom.SyncByMaster.Query(
+                _domRepository.TestComputedFrom.SyncByMasterDetail.Query(changedItems).Select(detail => detail.MasterID.Value)).Select(master => master.ID)';
+    }
+
+    Persisted SyncByMasterNestedQueryTarget TestComputedFrom.SyncByMasterNestedQuerySource
+    {
+        AllProperties;
+        KeepSynchronized;
+    }
+
+    //==========================================================
+
     Persisted SyncByKeyTarget TestComputedFrom.SyncByKeySource
     {
         AllProperties;

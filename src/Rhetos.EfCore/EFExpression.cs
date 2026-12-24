@@ -39,7 +39,11 @@ namespace Rhetos.Dom.DefaultConcepts
         /// <remarks>
         /// The OPENJSON translation on SQL Server requires the database compatibility level 130 or higher.
         /// </remarks>
-        public static IQueryable<T> WhereContains<T>(this IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector)
+        [Obsolete("Use the method ExecutionContext.OrmUtility.WhereContains instead. On SQL Server, this method sends 200 or more IDs as a JSON parameter, which can make the query slow.")]
+        public static IQueryable<T> WhereContains<T>(this IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) =>
+            WhereContains(query, ids, memberSelector, new EfCoreOrmUtility());
+
+        internal static IQueryable<T> WhereContains<T>(IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector, EfCoreOrmUtility ormUtility)
         {
             Expression<Func<List<Guid>>> idsLambda = () => ids;
             var idsContainsExpression = (Expression<Func<T, bool>>)Expression.Lambda(
@@ -48,7 +52,7 @@ namespace Rhetos.Dom.DefaultConcepts
                     ListOfGuidContainsMethod,
                     memberSelector.Body),
                 memberSelector.Parameters.Single());
-            return query.Where((Expression<Func<T, bool>>)OptimizeContains(query, idsContainsExpression));
+            return query.Where((Expression<Func<T, bool>>)OptimizeContains(query, idsContainsExpression, ormUtility));
         }
 
         static readonly MethodInfo ListOfGuidContainsMethod = typeof(List<Guid>).GetMethod("Contains");
@@ -84,35 +88,59 @@ namespace Rhetos.Dom.DefaultConcepts
         /// in a 'contains' operation is sent to the database as one collection parameter. Smaller lists, other element types,
         /// and queries that are not translated by EF Core keep the predicate unchanged.
         /// </summary>
-        internal static Expression OptimizeContains(IQueryable query, Expression predicate) =>
+        internal static Expression OptimizeContains(IQueryable query, Expression predicate, EfCoreOrmUtility ormUtility) =>
             // EF.Parameter throws if evaluated outside EF Core query translation, for example on a query of in-memory items.
             query.Provider is IAsyncQueryProvider
-                ? new LargeIdListToCollectionParameterVisitor().Visit(predicate)
+                ? new LargeIdListToCollectionParameterVisitor(ormUtility).Visit(predicate)
                 : predicate;
 
-        // Measured on SQL Server: below this count, EF Core's default translation (one parameter per ID) is faster on warm queries.
-        // From this count, one collection parameter is faster, and avoids a separate SQL query plan for each padded list size.
+        // Measured on SQL Server, simple queries: from about this count, one list is faster than EF Core's default translation (one parameter per ID),
+        // and it avoids a separate SQL query plan for each padded list size.
+        // A query on a complex view stays faster with one parameter per ID up to about 1000 IDs, but only while SQL Server reuses its plan.
         private const int MinIdCountForCollectionParameter = 200;
 
-        private sealed class LargeIdListToCollectionParameterVisitor : ExpressionVisitor
+        private sealed class LargeIdListToCollectionParameterVisitor(EfCoreOrmUtility ormUtility) : ExpressionVisitor
         {
             protected override Expression VisitMethodCall(MethodCallExpression node)
             {
                 var visited = (MethodCallExpression)base.VisitMethodCall(node);
                 return visited switch
                 {
-                    { Method.Name: nameof(Enumerable.Contains), Object: null, Arguments: [var ids, var id] } when IsLargeIdList(ids, id.Type)
-                        => visited.Update(null, [CreateCollectionParameter(ids), id]),
-                    { Method.Name: nameof(Enumerable.Contains), Object: { } ids, Arguments: [var id] } when IsLargeIdList(ids, id.Type)
-                        => visited.Update(CreateCollectionParameter(ids), visited.Arguments),
+                    { Method.Name: nameof(Enumerable.Contains), Object: null, Arguments: [var ids, var id] } => ReplaceLargeIdList(visited, ids, id),
+                    { Method.Name: nameof(Enumerable.Contains), Object: { } ids, Arguments: [var id] } => ReplaceLargeIdList(visited, ids, id),
                     _ => visited,
                 };
             }
+
+            private MethodCallExpression ReplaceLargeIdList(MethodCallExpression contains, Expression ids, Expression id) => EvaluateClosureValue(ids) switch
+            {
+                // EF Core adds a query to the SQL as a subquery, and a small list as one parameter per ID.
+                IQueryable or ICollection { Count: < MinIdCountForCollectionParameter } => contains,
+                IEnumerable<Guid> => CreateContains<Guid>(ids, id),
+                IEnumerable<Guid?> => CreateContains<Guid?>(ids, id),
+                _ => contains,
+            };
+
+            private MethodCallExpression CreateContains<TId>(Expression ids, Expression id) =>
+                Expression.Call(
+                    typeof(Enumerable),
+                    nameof(Enumerable.Contains),
+                    [typeof(TId)],
+                    Expression.Call(typeof(EFExpression), nameof(ReadIdsOnExecution), [typeof(TId)], Expression.Convert(ids, typeof(IEnumerable<TId>)), Expression.Constant(ormUtility)),
+                    id);
         }
 
-        private static bool IsLargeIdList(Expression list, Type idType) =>
-            (idType == typeof(Guid) || idType == typeof(Guid?))
-            && EvaluateClosureValue(list) is ICollection { Count: >= MinIdCountForCollectionParameter };
+        /// <summary>
+        /// EF Core calls this method on each execution of the query. Only then it is known which list the captured variable holds,
+        /// and how many IDs are in an unread sequence.
+        /// </summary>
+        private static IEnumerable<TId> ReadIdsOnExecution<TId>(IEnumerable<TId> ids, EfCoreOrmUtility ormUtility)
+        {
+            var distinctIds = ids.Distinct().ToList();
+            return distinctIds.Count < MinIdCountForCollectionParameter
+                ? distinctIds
+                : ormUtility.CreateIdListQuery(distinctIds);
+        }
 
         /// <summary>
         /// Returns the value of a closure member, which is the expression of a list captured in a lambda expression
@@ -126,10 +154,5 @@ namespace Rhetos.Dom.DefaultConcepts
             UnaryExpression { NodeType: ExpressionType.Convert, Method: null } conversion => EvaluateClosureValue(conversion.Operand),
             _ => null,
         };
-
-        private static MethodCallExpression CreateCollectionParameter(Expression list) =>
-            Expression.Call(EFParameterMethod.MakeGenericMethod(list.Type), list);
-
-        static readonly MethodInfo EFParameterMethod = typeof(EF).GetMethod(nameof(EF.Parameter));
     }
 }

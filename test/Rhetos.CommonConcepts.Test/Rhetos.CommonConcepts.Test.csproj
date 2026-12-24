@@ -19,6 +19,8 @@
     <ProjectReference Include="..\..\src\Rhetos.CommonConcepts\Rhetos.CommonConcepts.csproj" />
     <ProjectReference Include="..\..\src\Rhetos.Core.DslParser\Rhetos.Core.DslParser.csproj" />
     <ProjectReference Include="..\..\src\Rhetos.Core.Integration\Rhetos.Core.Integration.csproj" />
+    <!-- The alias distinguishes the class EFExpression from the class with the same full name in Rhetos.MsSqlEf6. -->
+    <ProjectReference Include="..\..\src\Rhetos.EfCore\Rhetos.EfCore.csproj" Aliases="global,EfCore" />
     <ProjectReference Include="..\..\src\Rhetos.MsSqlEf6\Rhetos.MsSqlEf6.csproj" />
     <ProjectReference Include="..\..\src\Rhetos.MsSql\Rhetos.MsSql.csproj" />
     <ProjectReference Include="..\..\src\Rhetos.PostgreSql\Rhetos.PostgreSql.csproj" />

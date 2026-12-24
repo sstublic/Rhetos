@@ -28,8 +28,7 @@ namespace Rhetos.EfCore
 {
     /// <summary>
     /// Implements the Common.FilterId repository method CreateQueryableFilterIds for EF Core:
-    /// returns the list of IDs, so that EF Core applies its own parameterized translation of <c>Contains</c>
-    /// instead of inserting the IDs into the Common.FilterId table.
+    /// returns the list of IDs, instead of inserting the IDs into the Common.FilterId table.
     /// </summary>
     [Export(typeof(IConceptCodeGenerator))]
     [ExportMetadata(MefProvider.Implements, typeof(DataStructureInfo))]

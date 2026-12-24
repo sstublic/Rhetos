@@ -18,6 +18,7 @@
 */
 
 using Autofac.Core;
+using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -42,8 +43,20 @@ namespace Rhetos.Dom.DefaultConcepts
         public MethodInfo StartsWithCaseInsensitiveMethod => typeof(DatabaseExtensionFunctions).GetMethod("StartsWithCaseInsensitive");
         public Expression OptimizeContains(Expression expressionToOptimize) => EFExpression.OptimizeContains(expressionToOptimize);
         public Expression<Func<T, bool>> OptimizeContains<T>(Expression<Func<T, bool>> expressionToOptimize) => EFExpression.OptimizeContains(expressionToOptimize);
-        public Expression OptimizeContains(IQueryable query, Expression predicate) => EFExpression.OptimizeContains(query, predicate);
-        public IQueryable<T> WhereContains<T>(IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) => EFExpression.WhereContains(query, ids, memberSelector);
+        public Expression OptimizeContains(IQueryable query, Expression predicate) => EFExpression.OptimizeContains(query, predicate, this);
+        public IQueryable<T> WhereContains<T>(IQueryable<T> query, List<Guid> ids, Expression<Func<T, Guid>> memberSelector) => EFExpression.WhereContains(query, ids, memberSelector, this);
+        public int LoadByIdsBatchSize => int.MaxValue;
+
+        /// <summary>
+        /// Returns the query of the given IDs, for an EF Core query that filters by 200 or more distinct IDs (Guid or nullable Guid elements).
+        /// It is called when the filtered query is executed, on each execution, and EF Core adds the returned query to the SQL as a subquery.
+        /// The default implementation sends the list as one collection parameter (PostgreSQL: an array parameter, SQL Server: a JSON parameter with OPENJSON).
+        /// </summary>
+        protected internal virtual IQueryable<TId> CreateIdListQuery<TId>(List<TId> ids)
+        {
+            Expression<Func<IQueryable<TId>>> idList = () => EF.Parameter(ids).AsQueryable();
+            return new EnumerableQuery<TId>(idList.Body);
+        }
 
         public Expression CreateContainsItemsExpression<TItems>(TItems items)
         {

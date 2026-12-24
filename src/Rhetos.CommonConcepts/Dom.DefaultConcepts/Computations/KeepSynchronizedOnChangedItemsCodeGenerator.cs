@@ -68,10 +68,11 @@ namespace Rhetos.Dom.DefaultConcepts
 
         private static string FilterOldItemsBeforeSaveSnippet(DataStructureInfo hookOnSaveEntity, string filterType, string filterFormula, string uniqueName)
         {
+            // The old items must be loaded before the save, because the formula may return a sequence or a query that reads them later, after the save.
             return
             $@"Func<IEnumerable<{hookOnSaveEntity.Module.Name}.{hookOnSaveEntity.Name}>, {filterType}> filterLoadKeepSynchronizedOnChangedItems{uniqueName} =
                 {filterFormula};
-            {filterType} filterKeepSynchronizedOnChangedItems{uniqueName}Old = filterLoadKeepSynchronizedOnChangedItems{uniqueName}(updated.Concat(deleted));
+            {filterType} filterKeepSynchronizedOnChangedItems{uniqueName}Old = filterLoadKeepSynchronizedOnChangedItems{uniqueName}(updated.Concat(deleted).ToList());
 
             ";
         }

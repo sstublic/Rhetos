@@ -51,6 +51,20 @@ namespace CommonConcepts.Test
             return builder;
         }
 
+#if !RHETOS_EF6
+        /// <summary>
+        /// Adds the SQL text of each command executed by EF Core to <paramref name="log"/>, as it was sent to the database.
+        /// It does not include the commands executed by <see cref="ISqlExecuter"/>, see <see cref="ConfigureSqlExecuterMonitor"/>.
+        /// </summary>
+        public static ContainerBuilder ConfigureEntityFrameworkCommandMonitor(this ContainerBuilder builder, List<string> log)
+        {
+            builder.SetRhetosDbContextOptions(optionsBuilder => optionsBuilder.LogTo(
+                (eventId, _) => eventId == Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted,
+                eventData => log.Add(((Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData)eventData).Command.CommandText)));
+            return builder;
+        }
+#endif
+
         /// <summary>
         /// This method uses a shallow copy of the original options instance for configuration.
         /// It supports <paramref name="configure"/> action that directly modifies properties of the options class.

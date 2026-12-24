@@ -83,6 +83,8 @@ namespace Rhetos.Dom.DefaultConcepts
             return GetGenericRepository(entityName).EntityRepository;
         }
 
+        public IOrmUtility OrmUtility => _parameters.OrmUtility;
+
         #endregion
         // ================================================================================
         #region Instantiation

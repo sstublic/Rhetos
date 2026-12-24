@@ -184,6 +184,8 @@ namespace Common
         protected Lazy<Rhetos.Dom.DefaultConcepts.GenericRepositories> _genericRepositories;
         public Rhetos.Dom.DefaultConcepts.GenericRepositories GenericRepositories {{ get {{ return _genericRepositories.Value; }} }}
 
+        public Rhetos.Dom.DefaultConcepts.IOrmUtility OrmUtility {{ get {{ return GenericRepositories.OrmUtility; }} }}
+
         public Rhetos.Dom.DefaultConcepts.GenericRepository<TEntity> GenericRepository<TEntity>() where TEntity : class, IEntity
         {{
             return GenericRepositories.GetGenericRepository<TEntity>();
@@ -353,12 +355,12 @@ namespace Common
         {{
             if (!(ids is System.Collections.IList))
                 ids = ids.ToList();
-            const int BufferSize = 500; // EF 6.1.3 LINQ query has O(n^2) time complexity. Batch size of 500 results with optimal total time on the test system.
+            int bufferSize = _executionContext.OrmUtility.LoadByIdsBatchSize;
             int n = ids.Count();
             var result = new List<TEntity>(n);
-            for (int i = 0; i < (n + BufferSize - 1) / BufferSize; i++)
+            for (int start = 0; start < n; start += bufferSize)
             {{
-                Guid[] idBuffer = ids.Skip(i * BufferSize).Take(BufferSize).ToArray();
+                Guid[] idBuffer = ids.Skip(start).Take(bufferSize).ToArray();
                 List<TEntity> itemBuffer;
                 if (idBuffer.Length == 1) // EF 6.1.3. does not use parametrized SQL query for Contains() function. The equality comparer is used instead, to reuse cached execution plans.
                 {{
@@ -370,7 +372,7 @@ namespace Common
                     itemBuffer = new List<TEntity>();  
                 }}
                 else
-                    itemBuffer = Query().WhereContains(idBuffer.ToList(), item => item.ID).GenericToSimple<TEntity>().ToList();
+                    itemBuffer = _executionContext.OrmUtility.WhereContains(Query(), idBuffer.ToList(), item => item.ID).GenericToSimple<TEntity>().ToList();
                 result.AddRange(itemBuffer);
             }}
             return result.ToArray();
@@ -435,7 +437,7 @@ namespace Common
                 var idsQuery = _domRepository.Common.FilterId.CreateQueryableFilterIds(ids);
 
                 if (idsQuery is IList<Guid>)
-                    return query.WhereContains(idsQuery.ToList(), item => item.ID);
+                    return _executionContext.OrmUtility.WhereContains(query, idsQuery.ToList(), item => item.ID);
                 else
                     return query.Where(item => idsQuery.Contains(item.ID));
             }}

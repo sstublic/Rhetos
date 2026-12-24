@@ -1,6 +1,6 @@
 ﻿{
   "Rhetos": {
-    // Using subpackages to get the DSL and DataMigration scripts from CommonConcepts directly on build, without creating and installing the CommonConcepts NuGet package.
+    // Using subpackages to get the DSL and DataMigration scripts from CommonConcepts and MsSql directly on build, without creating and installing their NuGet packages.
     // These files are also included as RhetosBuild ItemGroup in this project's csproj file.
     "Subpackages": [
       {
@@ -9,6 +9,12 @@
         "AddProjectNameToPackageId": false,
         "Folder": "..\\..\\src\\Rhetos.CommonConcepts\\DslScripts",
         "Dependencies": []
+      },
+      {
+        "Name": "Rhetos.MsSql",
+        "AddProjectNameToPackageId": false,
+        "Folder": "..\\..\\src\\Rhetos.MsSql\\DslScripts",
+        "Dependencies": [ "Rhetos.CommonConcepts" ]
       }
     ]
   }

@@ -16,8 +16,14 @@
     but the generated SQL text and query plans are different: update any tests that assert the generated SQL text,
     and expect query-plan cache invalidation on the first deployment.
   * EF Core 10 also simplifies the generated SQL parameter names (for example, `@__p_0` becomes `@p1`).
-  * The database compatibility level 130 (SQL Server 2016) or higher is required: Rhetos sends a list of 200 or more IDs
-    in a filter as a JSON parameter with OPENJSON (see the `Common.FilterId` note in Internal improvements).
+  * As with EF Core 8, the database compatibility level 130 (SQL Server 2016) or higher is required by default,
+    because EF Core can send a list of values in a query as JSON with OPENJSON.
+    If the application sets a lower level with `UseCompatibilityLevel`, the obsolete method `EFExpression.WhereContains` fails with 200 or more IDs.
+* **Rhetos.MsSql** adds the table type `Common.IdList` to the database (created by `dbupdate`), for sending lists of IDs
+  to SQL Server as a table-valued parameter (see the `Common.FilterId` note in Internal improvements).
+  * If the application's database login is not a member of `db_owner` (for example, it is only in `db_datareader` and `db_datawriter`),
+    it needs the EXECUTE permission on this type (`GRANT EXECUTE ON TYPE::Common.IdList TO ...`), or on its schema or database.
+    A permission on the type itself is lost if `dbupdate` drops and recreates the type, a permission on the schema or database is not.
 * **Rhetos.MsSqlEf6** (EF 6 provider): updated EntityFramework to **6.5.2**, the first version that supports
   applications compiled with C# 14 on .NET 10 (the C# 14 "first-class spans" feature changes `.Contains()` overload
   resolution on arrays, which broke LINQ query translation on earlier EF 6 versions).
@@ -25,6 +31,31 @@
     C# 14 span-based `array.Contains()` pattern, so those queries remain parameterized (with SQL query plan reuse)
     when the application is compiled with C# 14.
 * Updated **Autofac** from 8.4.0 to 9.3.1.
+* On EF Core with SQL Server, a filter by 200 or more IDs can only be used in a query of the `DbContext` of its unit-of-work scope.
+  A query of another `DbContext` instance fails with the exception "Cannot use multiple context instances within a single query execution".
+  * The same exception occurs if `IOrmUtility` or `GenericRepository` is resolved in a nested lifetime scope of the same unit of work.
+* On EF Core with SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance,
+  because it uses the `DbContext` of the scope. An `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component
+  registered as a single instance) fails when it executes a query with 200 or more IDs.
+  * If an application registers its own `IOrmUtility` in an Autofac module, the module must depend on `AutofacModuleConfigurationMsSql`
+    (`MefProvider.DependsOn`). Otherwise the `IOrmUtility` from Rhetos may be used instead, without an error.
+* The generated methods `Load(ids)` and `Filter(query, ids)` now call `IOrmUtility.WhereContains`, and `Load(ids)` also `IOrmUtility.LoadByIdsBatchSize`,
+  including the application's own implementation of `IOrmUtility`.
+* On EF Core with SQL Server, Rhetos adds `OPTION (RECOMPILE)` to the EF Core commands with 200 or more IDs in a filter.
+  An application that adds its own `OPTION` clause to EF Core commands, for example with a command interceptor,
+  must not add it to the commands that have a parameter of the type `Common.IdList`, because SQL Server allows only one such clause.
+  * The option is not added to a command that contains only the application's raw SQL, for example `ExecuteSqlRaw`, even if it has a parameter of that type.
+    SQL Server may then reuse a query plan that was created for a list of another size.
+* On EF Core, the repository method `Load(ids)` returns the record once for an ID that is repeated in the list.
+  Previously, if the list had more than 500 IDs, the record was returned once for each batch of 500 IDs that contained its ID. On EF 6 it still is.
+* On EF Core, the static method `EFExpression.WhereContains` is obsolete. Use `ExecutionContext.OrmUtility.WhereContains` instead.
+* On EF Core, if the value of a generic `In` or `NotIn` filter on the `ID` property is an unevaluated sequence that throws an exception
+  while the query is executed, the application gets EF Core's `InvalidOperationException` with the original exception as the inner exception.
+* On EF Core, a generic `In` or `NotIn` filter may read an unevaluated sequence more than once. If the sequence can be read only once,
+  the query may return wrong records. Give the filter a list instead, for example with `ToList()`.
+* A class derived from `Common.ExecutionContext` that uses the protected default constructor, for example in unit tests,
+  must set the member `_genericRepositories` if it uses the generated methods `Load(ids)` or `Filter(query, ids)`, or the generated methods
+  that call them. Otherwise they throw a `NullReferenceException`. This applies to both EF Core and EF 6.
 
 ### Performance improvements
 
@@ -76,12 +107,30 @@
 
 * **Rhetos.MsSql** and **Rhetos.PostgreSql** (EF Core providers): filtering by a list of 200 or more IDs
   (for example, the generated repository `Filter` method and `ChangesOnReferenced` computations) no longer inserts
-  the IDs into the `Common.FilterId` table. Lists of 200 or more IDs in the repository ID filters (`Filter(query, ids)`,
-  `Query(ids)`, `Load(ids)`) and in the generic `In` and `NotIn` filters on ID and reference properties are sent as
-  one collection parameter: on SQL Server a JSON parameter with OPENJSON; on PostgreSQL an array parameter,
-  as before. Smaller lists and other element types keep EF Core's default parameter translation.
-  The EF 6 provider (**Rhetos.MsSqlEf6**) is unchanged.
-  New method `IOrmUtility.OptimizeContains(query, predicate)`; its default implementation returns the predicate unchanged.
+  the IDs into the `Common.FilterId` table. For the repository ID filters (`Filter(query, ids)`, `Query(ids)`, `Load(ids)`)
+  and the generic `In` and `NotIn` filters on ID and reference properties, PostgreSQL receives such a list as one array
+  parameter, as before. SQL Server receives the distinct IDs as one table-valued parameter `@RhetosIdList` of the type `Common.IdList`.
+  SQL Server can look up each ID by the key of the type, and it knows the size of the list, instead of reading a JSON list
+  that is always planned with a fixed row estimate. Rhetos adds `OPTION (RECOMPILE)` to a command with such a parameter,
+  because SQL Server would otherwise reuse a query plan that was created for the size of an earlier list.
+  SQL Server therefore creates a new query plan on each execution of such a query.
+  If the list contains null, the parameter contains it too, and EF Core applies the configured null semantics to it.
+  Creating the filter does not write the IDs to the database. Smaller lists and other element types keep EF Core's default parameter translation.
+  `ToQueryString()` shows the query without the IDs and without `OPTION (RECOMPILE)`.
+  `CreateDbCommand()` also returns the command without the option: it can be executed directly,
+  but SQL Server may then reuse a query plan that was created for a list of another size.
+  The EF 6 provider (**Rhetos.MsSqlEf6**) sends the IDs to the database as before.
+  New method `IOrmUtility.OptimizeContains(query, predicate)` and new property `IOrmUtility.LoadByIdsBatchSize`, with default implementations.
+  New properties `ExecutionContext.OrmUtility` and `GenericRepositories.OrmUtility`.
+  To filter by a large query of IDs without loading them, use `Query().Where(item => idsQuery.Contains(item.ID))`.
+* On EF Core, the repository method `Load(ids)` reads all records with one query, the same as `Filter(query, ids)`,
+  instead of one query for each 500 IDs. The order of the returned records was never specified, but it may be different now.
+* Bugfix: `KeepSynchronized` with `ChangesOnChangedItems` sometimes did not recompute the items related to the old values of the updated or deleted records,
+  if the filter formula returned a sequence or a query that was not evaluated before the save. The formula now gets the old records already loaded.
+  A formula that returns a query on the changed records must still run it, for example with `ToList()`.
+  * The old records are now always loaded before the save. If nothing else in the save reads them, for example if they are only used
+    by the `Hierarchy` concept, this adds one query to an update or a delete, and saving the same record twice in one call fails
+    with an `ArgumentException`, as it already does if anything else reads them.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
   System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,

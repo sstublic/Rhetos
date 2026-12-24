@@ -379,6 +379,81 @@ namespace CommonConcepts.Test
                 TestUtility.DumpSorted(test.TestedInfo.Load(tested.Select(item => item.ID)), item => item.Info));
         }
 
+        /// <summary>
+        /// When a reference is set on existing records, the recompute is filtered by the new values and by the old values (null) in one list.
+        /// </summary>
+        [TestMethod]
+        public void ChangesOnChangedItemsLargeIdListWithNull()
+        {
+            const int n = 200;
+#if RHETOS_MSSQL
+            var entityFrameworkLog = new List<string>();
+            using var scope = TestScope.Create(builder => builder.ConfigureEntityFrameworkCommandMonitor(entityFrameworkLog));
+#else
+            using var scope = TestScope.Create();
+#endif
+            var test = scope.Resolve<Common.DomRepository>().TestComputedFrom;
+
+            var parents = Enumerable.Range(0, n).Select(index => new TestComputedFrom.SyncByReferenceParent { ID = Guid.NewGuid(), Name = "p" + index }).ToList();
+            test.SyncByReferenceParent.Insert(parents);
+            var children = parents.Select((_, index) => new TestComputedFrom.SyncByReferenceChild { ID = Guid.NewGuid(), Name = "c" + index }).ToList();
+            test.SyncByReferenceChild.Insert(children);
+            var ids = children.Select(child => child.ID).ToList();
+
+            foreach (var (child, parent) in children.Zip(parents))
+                child.ParentID = parent.ID;
+            test.SyncByReferenceChild.Update(children);
+
+            Assert.AreEqual(
+                TestUtility.DumpSorted(children, child => child.Name + "-" + child.ParentID),
+                TestUtility.DumpSorted(test.SyncByReferenceTarget.Load(ids), item => item.Name + "-" + item.ParentID));
+#if RHETOS_MSSQL
+            Assert.IsTrue(
+                entityFrameworkLog.Any(sql => FilterByIdsTest.FindIdLists(sql).Count > 0 && Regex.IsMatch(sql, @"WHERE\b[\s\S]*\[ParentID\]")),
+                "The recompute's filter by the reference is expected to read the IDs from a table-valued parameter.");
+#endif
+        }
+
+        /// <summary>
+        /// The filter for the old items is used after the new data is written, so it must not read the old items at that time.
+        /// </summary>
+        [TestMethod]
+        [DataRow("sequence")]
+        [DataRow("query")]
+        [DataRow("nested query")]
+        public void ChangesOnChangedItemsUnevaluatedFilterRecomputesOldMaster(string filter)
+        {
+            using var scope = TestScope.Create();
+            var test = scope.Resolve<Common.DomRepository>().TestComputedFrom;
+            var masters = new[] { "a", "b" }.Select(name => new TestComputedFrom.SyncByMaster { ID = Guid.NewGuid(), Name = name }).ToList();
+            var masterIds = masters.Select(master => master.ID).ToList();
+            test.SyncByMaster.Insert(masters);
+            var movedDetail = new TestComputedFrom.SyncByMasterDetail { ID = Guid.NewGuid(), MasterID = masters[0].ID };
+            var deletedDetail = new TestComputedFrom.SyncByMasterDetail { ID = Guid.NewGuid(), MasterID = masters[0].ID };
+            TestComputedFrom.SyncByMasterSequenceDetail CopyForSequence(TestComputedFrom.SyncByMasterDetail detail) => new() { ID = detail.ID, MasterID = detail.MasterID };
+
+            string ReportTarget() => filter switch
+            {
+                "sequence" => TestUtility.DumpSorted(test.SyncByMasterSequenceTarget.Load(masterIds), item => item.Name + item.NumDetails),
+                "query" => TestUtility.DumpSorted(test.SyncByMasterQueryTarget.Load(masterIds), item => item.Name + item.NumDetails),
+                "nested query" => TestUtility.DumpSorted(test.SyncByMasterNestedQueryTarget.Load(masterIds), item => item.Name + item.NumDetails),
+                _ => throw new ArgumentException(filter),
+            };
+
+            test.SyncByMasterDetail.Insert(movedDetail, deletedDetail);
+            test.SyncByMasterSequenceDetail.Insert(CopyForSequence(movedDetail), CopyForSequence(deletedDetail));
+            Assert.AreEqual("a2", ReportTarget(), "Inserted details.");
+
+            movedDetail.MasterID = masters[1].ID;
+            test.SyncByMasterDetail.Update(movedDetail);
+            test.SyncByMasterSequenceDetail.Update(CopyForSequence(movedDetail));
+            Assert.AreEqual("a1, b1", ReportTarget(), "A detail moved to another master.");
+
+            test.SyncByMasterDetail.Delete(deletedDetail);
+            test.SyncByMasterSequenceDetail.Delete(CopyForSequence(deletedDetail));
+            Assert.AreEqual("a0, b1", ReportTarget(), "A detail deleted.");
+        }
+
         private static readonly Regex FindRecomputesRegex = new Regex(@"Performance\.(?<module>\w+)\.(?<entity>\w+).*DiffFrom\w+: (?<new>.+) new items, (?<old>.+) old items, (?<ins>.+) to insert, (?<upd>.+) to update, (?<del>.+) to delete");
 
         private List<string> FindRecomputes(List<string> log)

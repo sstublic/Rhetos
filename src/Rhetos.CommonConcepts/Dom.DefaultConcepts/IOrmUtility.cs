@@ -60,6 +60,14 @@ namespace Rhetos.Dom.DefaultConcepts
         Expression OptimizeContains(IQueryable query, Expression predicate) => predicate;
 
         /// <summary>
+        /// The maximum number of IDs in one query when the records are loaded by IDs. The records for a longer list are loaded by several queries.
+        /// </summary>
+        /// <remarks>
+        /// Entity Framework 6.1.3 LINQ query has O(n^2) time complexity. The batch size of 500 results with optimal total time on the test system.
+        /// </remarks>
+        int LoadByIdsBatchSize => 500;
+
+        /// <summary>
         /// Optimizes LINQ expression <c>item => ids.Contains(memberSelector)</c>.
         /// The same optimization is applied by <see cref="WhereContains{T}(IQueryable{T}, List{Guid}, Expression{Func{T, Guid}})"/> method, with a different syntax.
         /// </summary>

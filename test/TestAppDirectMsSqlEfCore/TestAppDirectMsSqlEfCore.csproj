@@ -35,6 +35,7 @@
   <ItemGroup>
     <RhetosBuild Include="..\..\src\Rhetos.CommonConcepts\DslScripts\**\*" />
     <RhetosBuild Include="..\..\src\Rhetos.CommonConcepts\DataMigration\**\*" />
+    <RhetosBuild Include="..\..\src\Rhetos.MsSql\DslScripts\**\*" />
   </ItemGroup>
 
 </Project>
