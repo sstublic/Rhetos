@@ -37,6 +37,12 @@ namespace Rhetos.EfCore
         public static readonly string EntityFrameworkContextOptionsParameterDeclarationTag = "/*EntityFrameworkContextOptionsParameterDeclaration*/";
         public static readonly string EntityFrameworkContextOptionsParameterCallTag = "/*EntityFrameworkContextOptionsParameterCall*/";
 
+        /// <summary>
+        /// The key of the DbContext service that always resolves the same instance as the generated EntityFrameworkContext class.
+        /// Without the key, the DbContext service may resolve another context that is registered by the application.
+        /// </summary>
+        public const string EntityFrameworkContextKey = "Common.EntityFrameworkContext";
+
         private readonly CommonConceptsOptions _commonConceptsOptions;
 
         public DbContextCodeGenerator(CommonConceptsOptions commonConceptsOptions)
@@ -55,6 +61,9 @@ namespace Rhetos.EfCore
                 .As<EntityFrameworkContext>()
                 .As<DbContext>()
                 .InstancePerLifetimeScope();
+            builder.Register<DbContext>(context => context.Resolve<EntityFrameworkContext>())
+                .Keyed<DbContext>(""{EntityFrameworkContextKey}"")
+                .ExternallyOwned();
             builder.SetRhetosDbContextOptions();
             ",
                 ModuleCodeGenerator.CommonAutofacConfigurationMembersTag);

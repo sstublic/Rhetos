@@ -74,6 +74,7 @@ Activator = MetadataWorkspaceFileProvider (ReflectionActivator), Services = [Rhe
 
         const string _expectedEntityFrameworkRegistrationsRuntime =
 @"
+Activator = DbContext (DelegateActivator), Services = [Common.EntityFrameworkContext (Microsoft.EntityFrameworkCore.DbContext)], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = None, Ownership = ExternallyOwned, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
 Activator = EfCoreOrmUtility (ReflectionActivator), Services = [Rhetos.Dom.DefaultConcepts.IOrmUtility], Lifetime = Autofac.Core.Lifetime.RootScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
 Activator = EntityFrameworkContext (ReflectionActivator), Services = [Common.EntityFrameworkContext, Microsoft.EntityFrameworkCore.DbContext], Lifetime = Autofac.Core.Lifetime.CurrentScopeLifetime, Sharing = Shared, Ownership = OwnedByLifetimeScope, Pipeline = Autofac.Core.Pipeline.ResolvePipeline
 "

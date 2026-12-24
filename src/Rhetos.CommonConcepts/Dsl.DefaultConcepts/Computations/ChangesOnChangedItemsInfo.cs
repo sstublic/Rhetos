@@ -29,6 +29,7 @@ namespace Rhetos.Dsl.DefaultConcepts
     /// Programmable concept for defining dependency for computed items.
     /// *  The "filter snippet" is a lambda expression that for an array modified dependent items returns filter parameter "what cached items need to be recomputed": DependentEntity[] changedItems => filter parameter.
     /// *  The filter has to be applicable to both source and cache data structure.FilterAll, System.Guid[] and FilterCriteria are commonly used filters, supported by all entities.
+    /// *  The filter for the old records is created before the save, but it is used after the save. If it contains a database query that reads the changed records, run the query in the filter snippet, for example with ToList(), otherwise the items related to the old values may not be recomputed.
     /// </summary>
     [Export(typeof(IConceptInfo))]
     [ConceptKeyword("ChangesOnChangedItems")]

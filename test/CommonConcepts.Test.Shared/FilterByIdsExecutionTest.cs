@@ -17,6 +17,7 @@
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+using Autofac;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Rhetos;
 using Rhetos.Dom.DefaultConcepts;
@@ -419,6 +420,55 @@ namespace CommonConcepts.Test
 
             var largeListQuery = repository.Filter(otherQuery, ids);
             TestUtility.ShouldFail<InvalidOperationException>(() => largeListQuery.Count(), "Cannot use multiple context instances");
+        }
+
+        /// <summary>
+        /// The application may register its own DbContext in the Rhetos container, for its own components.
+        /// </summary>
+        [TestMethod]
+        [DataRow("Load(ids)", LargeIdListSize - 1)]
+        [DataRow("Load(ids)", LargeIdListSize)]
+        [DataRow("Filter", LargeIdListSize - 1)]
+        [DataRow("Filter", LargeIdListSize)]
+        [DataRow("Query(ids)", LargeIdListSize - 1)]
+        [DataRow("Query(ids)", LargeIdListSize)]
+        [DataRow("In", LargeIdListSize - 1)]
+        [DataRow("In", LargeIdListSize)]
+        public void ApplicationRegistersItsOwnDbContext(string filter, int idCount)
+        {
+            using var scope = TestScope.Create(builder => builder.RegisterType<ApplicationDbContext>().As<DbContext>().InstancePerLifetimeScope());
+            var ids = CreateIds(idCount);
+            ReplaceRecords(scope, ids);
+
+            var actualIds = filter == "Load(ids)"
+                ? scope.Resolve<Common.DomRepository>().Test12.Entity1.Load(ids).Select(item => item.ID).ToList()
+                : CreateFilteredQuery(scope, filter, ids).Select(item => item.ID).ToList();
+
+            CollectionAssert.AreEquivalent(ids, actualIds);
+            Assert.IsInstanceOfType<ApplicationDbContext>(scope.Resolve<DbContext>());
+        }
+
+        /// <summary>
+        /// For example, to create the context with other options.
+        /// </summary>
+        [TestMethod]
+        [DataRow(LargeIdListSize - 1)]
+        [DataRow(LargeIdListSize)]
+        public void ApplicationReplacesEntityFrameworkContextRegistration(int idCount)
+        {
+            using var scope = TestScope.Create(builder => builder.RegisterType<Common.EntityFrameworkContext>()
+                .As<Common.EntityFrameworkContext>()
+                .As<DbContext>()
+                .InstancePerLifetimeScope());
+            var ids = CreateIds(idCount);
+            ReplaceRecords(scope, ids);
+
+            CollectionAssert.AreEquivalent(ids, scope.Resolve<Common.DomRepository>().Test12.Entity1.Load(ids).Select(item => item.ID).ToList());
+        }
+
+        private sealed class ApplicationDbContext : DbContext
+        {
+            protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) => optionsBuilder.UseSqlServer();
         }
 
         /// <summary>

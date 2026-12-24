@@ -18,11 +18,14 @@
 */
 
 using Autofac;
+using Autofac.Core;
+using Microsoft.EntityFrameworkCore;
 using Rhetos.Dom.DefaultConcepts;
 using Rhetos.EfCore;
 using Rhetos.Extensibility;
 using Rhetos.MsSql.SqlResources;
 using Rhetos.SqlResources;
+using System;
 using System.ComponentModel.Composition;
 using System.Data.Common;
 
@@ -48,7 +51,10 @@ namespace Rhetos.MsSql
             {
                 // CommonConcepts:
                 // It uses the DbContext, so it has the same lifetime.
-                builder.RegisterType<MsSqlOrmUtility>().As<IOrmUtility>().InstancePerLifetimeScope();
+                builder.RegisterType<MsSqlOrmUtility>()
+                    .As<IOrmUtility>()
+                    .WithParameter(ResolvedParameter.ForKeyed<Lazy<DbContext>>(DbContextCodeGenerator.EntityFrameworkContextKey))
+                    .InstancePerLifetimeScope();
             }
 
             base.Load(builder);

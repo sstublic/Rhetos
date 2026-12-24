@@ -16,10 +16,9 @@
     but the generated SQL text and query plans are different: update any tests that assert the generated SQL text,
     and expect query-plan cache invalidation on the first deployment.
   * EF Core 10 also simplifies the generated SQL parameter names (for example, `@__p_0` becomes `@p1`).
-  * The database compatibility level 130 (SQL Server 2016) or higher is required for the queries that send a list as JSON
-    with OPENJSON: the obsolete method `EFExpression.WhereContains` with 200 or more IDs, and a LINQ `Contains`
-    or a generic `In` or `NotIn` filter on a property of another type (not an ID), with a list that exceeds the SQL Server limit
-    of parameters in a command.
+  * As with EF Core 8, the database compatibility level 130 (SQL Server 2016) or higher is required by default,
+    because EF Core can send a list of values in a query as JSON with OPENJSON.
+    If the application sets a lower level with `UseCompatibilityLevel`, the obsolete method `EFExpression.WhereContains` fails with 200 or more IDs.
 * **Rhetos.MsSql** adds the table type `Common.IdList` to the database (created by `dbupdate`), for sending lists of IDs
   to SQL Server as a table-valued parameter (see the `Common.FilterId` note in Internal improvements).
   * If the application's database login is not a member of `db_owner` (for example, it is only in `db_datareader` and `db_datawriter`),
@@ -34,8 +33,7 @@
 * Updated **Autofac** from 8.4.0 to 9.3.1.
 * On EF Core with SQL Server, a filter by 200 or more IDs can only be used in a query of the `DbContext` of its unit-of-work scope.
   A query of another `DbContext` instance fails with the exception "Cannot use multiple context instances within a single query execution".
-  * The same exception occurs if `IOrmUtility` or `GenericRepository` is resolved in a nested lifetime scope of the same unit of work,
-    or if the application registers its own `DbContext` in the Rhetos container with `As<DbContext>()`.
+  * The same exception occurs if `IOrmUtility` or `GenericRepository` is resolved in a nested lifetime scope of the same unit of work.
 * On EF Core with SQL Server, `IOrmUtility` is registered per lifetime scope (`MsSqlOrmUtility`) instead of a single instance,
   because it uses the `DbContext` of the scope. An `IOrmUtility` resolved outside a unit-of-work scope (for example, by a component
   registered as a single instance) fails when it executes a query with 200 or more IDs.
@@ -46,6 +44,10 @@
 * On EF Core with SQL Server, Rhetos adds `OPTION (RECOMPILE)` to the EF Core commands with 200 or more IDs in a filter.
   An application that adds its own `OPTION` clause to EF Core commands, for example with a command interceptor,
   must not add it to the commands that have a parameter of the type `Common.IdList`, because SQL Server allows only one such clause.
+  * The option is not added to a command that contains only the application's raw SQL, for example `ExecuteSqlRaw`, even if it has a parameter of that type.
+    SQL Server may then reuse a query plan that was created for a list of another size.
+* On EF Core, the repository method `Load(ids)` returns the record once for an ID that is repeated in the list.
+  Previously, if the list had more than 500 IDs, the record was returned once for each batch of 500 IDs that contained its ID. On EF 6 it still is.
 * On EF Core, the static method `EFExpression.WhereContains` is obsolete. Use `ExecutionContext.OrmUtility.WhereContains` instead.
 * On EF Core, if the value of a generic `In` or `NotIn` filter on the `ID` property is an unevaluated sequence that throws an exception
   while the query is executed, the application gets EF Core's `InvalidOperationException` with the original exception as the inner exception.
@@ -122,13 +124,13 @@
   New properties `ExecutionContext.OrmUtility` and `GenericRepositories.OrmUtility`.
   To filter by a large query of IDs without loading them, use `Query().Where(item => idsQuery.Contains(item.ID))`.
 * On EF Core, the repository method `Load(ids)` reads all records with one query, the same as `Filter(query, ids)`,
-  instead of one query for each 500 IDs. The order of the returned records was never specified, but it may be different now,
-  and an ID that is repeated in the list returns its record once.
+  instead of one query for each 500 IDs. The order of the returned records was never specified, but it may be different now.
 * Bugfix: `KeepSynchronized` with `ChangesOnChangedItems` sometimes did not recompute the items related to the old values of the updated or deleted records,
   if the filter formula returned a sequence or a query that was not evaluated before the save. The formula now gets the old records already loaded.
   A formula that returns a query on the changed records must still run it, for example with `ToList()`.
-  * The old records are now always loaded before the save. If nothing else in the save reads them, this adds one query to an update or a delete,
-    and saving the same record twice in one call fails with an `ArgumentException`, as it already does if anything else reads them.
+  * The old records are now always loaded before the save. If nothing else in the save reads them, for example if they are only used
+    by the `Hierarchy` concept, this adds one query to an update or a delete, and saving the same record twice in one call fails
+    with an `ArgumentException`, as it already does if anything else reads them.
 * Updated other dependencies to .NET 10-compatible versions: Microsoft.Extensions.* and
   System.Configuration.ConfigurationManager 10.0.5, System.ComponentModel.Composition 10.0.5,
   System.Security.Cryptography.Pkcs 10.0.16, System.Text.Encoding.CodePages 10.0.10,

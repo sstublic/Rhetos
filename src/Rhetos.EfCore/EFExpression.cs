@@ -116,35 +116,30 @@ namespace Rhetos.Dom.DefaultConcepts
             {
                 // EF Core adds a query to the SQL as a subquery, and a small list as one parameter per ID.
                 IQueryable or ICollection { Count: < MinIdCountForCollectionParameter } => contains,
-                IEnumerable<Guid> values => CreateContains(values, id),
-                IEnumerable<Guid?> values => CreateContains(values, id),
+                IEnumerable<Guid> => CreateContains<Guid>(ids, id),
+                IEnumerable<Guid?> => CreateContains<Guid?>(ids, id),
                 _ => contains,
             };
 
-            private MethodCallExpression CreateContains<TId>(IEnumerable<TId> ids, Expression id) =>
+            private MethodCallExpression CreateContains<TId>(Expression ids, Expression id) =>
                 Expression.Call(
                     typeof(Enumerable),
                     nameof(Enumerable.Contains),
                     [typeof(TId)],
-                    Expression.Property(Expression.Constant(new IdsOnExecution<TId>(ids, ormUtility)), nameof(IdsOnExecution<TId>.Ids)),
+                    Expression.Call(typeof(EFExpression), nameof(ReadIdsOnExecution), [typeof(TId)], Expression.Convert(ids, typeof(IEnumerable<TId>)), Expression.Constant(ormUtility)),
                     id);
         }
 
-        private sealed class IdsOnExecution<TId>(IEnumerable<TId> ids, EfCoreOrmUtility ormUtility)
+        /// <summary>
+        /// EF Core calls this method on each execution of the query. Only then it is known which list the captured variable holds,
+        /// and how many IDs are in an unread sequence.
+        /// </summary>
+        private static IEnumerable<TId> ReadIdsOnExecution<TId>(IEnumerable<TId> ids, EfCoreOrmUtility ormUtility)
         {
-            /// <summary>
-            /// EF Core reads this property on each execution of the query. The number of IDs in an unread sequence is known only then.
-            /// </summary>
-            public IEnumerable<TId> Ids
-            {
-                get
-                {
-                    var distinctIds = ids.Distinct().ToList();
-                    return distinctIds.Count < MinIdCountForCollectionParameter
-                        ? distinctIds
-                        : ormUtility.CreateIdListQuery(distinctIds);
-                }
-            }
+            var distinctIds = ids.Distinct().ToList();
+            return distinctIds.Count < MinIdCountForCollectionParameter
+                ? distinctIds
+                : ormUtility.CreateIdListQuery(distinctIds);
         }
 
         /// <summary>

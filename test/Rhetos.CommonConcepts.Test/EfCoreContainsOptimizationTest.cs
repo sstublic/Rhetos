@@ -28,6 +28,7 @@ using Rhetos.TestCommon;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Text.RegularExpressions;
@@ -190,6 +191,59 @@ namespace Rhetos.CommonConcepts.Test
         }
 
         [TestMethod]
+        [DataRow(199)]
+        [DataRow(200)]
+        public void OptimizeContainsReadsReassignedList(int idCount)
+        {
+            using var dbContext = new SqlServerDbContext();
+            var ids = CreateIds(idCount);
+            var filtered = WhereOptimized(dbContext.Items, item => ids.Contains(item.ID));
+
+            ids = CreateIds(idCount);
+
+            CollectionAssert.AreEquivalent(ids, FindSentIds(filtered));
+        }
+
+        [TestMethod]
+        [DataRow(199)]
+        [DataRow(200)]
+        public void OptimizeContainsReadsReassignedHashSet(int idCount)
+        {
+            using var dbContext = new SqlServerDbContext();
+            var ids = CreateIds(idCount).ToHashSet();
+            var filtered = WhereOptimized(dbContext.Items, item => ids.Contains(item.ID));
+
+            ids = CreateIds(idCount).ToHashSet();
+
+            CollectionAssert.AreEquivalent(ids.ToList(), FindSentIds(filtered));
+        }
+
+        [TestMethod]
+        public void OptimizeContainsOnImmutableArray()
+        {
+            using var dbContext = new SqlServerDbContext();
+            var ids = CreateIds(200).ToImmutableArray();
+
+            var filtered = WhereOptimized(dbContext.Items, item => ids.Contains(item.ID));
+
+            CollectionAssert.AreEquivalent(ids.ToList(), FindSentIds(filtered));
+        }
+
+        [TestMethod]
+        public void OptimizeContainsReadsReassignedListOfOtherSize()
+        {
+            using var dbContext = new SqlServerDbContext();
+            var ids = CreateIds(201);
+            var filtered = WhereOptimized(dbContext.Items, item => ids.Contains(item.ID));
+
+            foreach (int idCount in new[] { 3, 202 })
+            {
+                ids = CreateIds(idCount);
+                CollectionAssert.AreEquivalent(ids, FindSentIds(filtered), $"{idCount} IDs");
+            }
+        }
+
+        [TestMethod]
         public void IdCollectionTypes()
         {
             using var dbContext = new SqlServerDbContext();
@@ -265,6 +319,30 @@ namespace Rhetos.CommonConcepts.Test
             CollectionAssert.AreEqual(ids, ((IEnumerable<Guid>)command.Parameters[0].Value).ToList());
         }
 
+        [TestMethod]
+        [DataRow(nameof(Item.ID), "NotIn", false)]
+        [DataRow(nameof(Item.ParentID), "In", false)]
+        [DataRow(nameof(Item.ParentID), "NotIn", false)]
+        [DataRow(nameof(Item.ParentID), "In", true)]
+        [DataRow(nameof(Item.ParentID), "NotIn", true)]
+        public void GenericInFilterPostgreSqlTranslationSameAsEfCore(string property, string operation, bool listContainsNull)
+        {
+            object values = listContainsNull
+                ? CreateIds(200).Select(id => (Guid?)id).Append(null).ToList()
+                : CreateIds(200);
+            var predicate = (Expression<Func<Item, bool>>)CreateGenericInFilterPredicate(property, values, operation);
+
+            foreach (bool useRelationalNulls in new[] { false, true })
+            {
+                using var dbContext = new PostgreSqlDbContext(useRelationalNulls);
+
+                Assert.AreEqual(
+                    DescribePostgreSqlCommand(dbContext.Items.Where(predicate)),
+                    DescribePostgreSqlCommand(WhereOptimized(dbContext.Items, predicate)),
+                    $"{nameof(useRelationalNulls)}: {useRelationalNulls}");
+            }
+        }
+
         public class Item : IEntity
         {
             public Guid ID { get; set; }
@@ -274,6 +352,9 @@ namespace Rhetos.CommonConcepts.Test
 
         private static List<Item> CreateItems(int count) =>
             Enumerable.Range(0, count).Select(_ => new Item { ID = Guid.NewGuid() }).ToList();
+
+        private static List<Guid> CreateIds(int count) =>
+            CreateItems(count).Select(item => item.ID).ToList();
 
         private static object CreateInFilterValues(string property, int count) =>
             property == nameof(Item.Name)
@@ -319,10 +400,10 @@ namespace Rhetos.CommonConcepts.Test
             public DbSet<Item> Items => Set<Item>();
         }
 
-        private sealed class PostgreSqlDbContext : OfflineDbContext
+        private sealed class PostgreSqlDbContext(bool useRelationalNulls = false) : OfflineDbContext
         {
             protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder) =>
-                optionsBuilder.UseNpgsql("Host=NotConnected");
+                optionsBuilder.UseNpgsql("Host=NotConnected", npgsqlOptions => npgsqlOptions.UseRelationalNulls(useRelationalNulls));
         }
 
         private sealed class SqlServerDbContext : OfflineDbContext
@@ -339,6 +420,25 @@ namespace Rhetos.CommonConcepts.Test
             string operation = sql.Contains("OPENJSON", StringComparison.Ordinal) ? "OPENJSON" : "IN";
             int parameterCount = Regex.Matches(sql, "^DECLARE @", RegexOptions.Multiline).Count;
             return $"{operation}, parameters: {parameterCount}";
+        }
+
+        /// <summary>
+        /// Returns the distinct IDs in the query parameters. EF Core pads a small list by repeating its last ID.
+        /// </summary>
+        private static List<Guid> FindSentIds(IQueryable query) =>
+            Regex.Matches(query.ToQueryString(), "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", RegexOptions.IgnoreCase)
+                .Select(match => Guid.Parse(match.Value))
+                .Distinct()
+                .ToList();
+
+        /// <summary>
+        /// Returns the SQL without the parameter name, which EF Core takes from the C# expression, and the list in the parameter.
+        /// </summary>
+        private static string DescribePostgreSqlCommand(IQueryable query)
+        {
+            using var command = query.CreateDbCommand();
+            var list = ((IEnumerable)command.Parameters[0].Value).Cast<Guid?>();
+            return $"{Regex.Replace(command.CommandText, @"@\w+", "@list")}, parameters: {command.Parameters.Count}, list: {string.Join(" ", list.Select(id => id?.ToString() ?? "null"))}";
         }
     }
 }
